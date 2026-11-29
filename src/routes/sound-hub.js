@@ -95,14 +95,72 @@ async function resolveSound(soundId) {
            cover_url: cover || null, is_original: false, owner_id: ownerId ? String(ownerId) : null, audio_url: await signMusicUrl(s.audio_url) };
 }
 
+/** Makes sure a video is listed under its own "Original sound" (works for every old video too). */
+async function ensureOriginalRow(postId) {
+  try {
+    const have = await query('SELECT 1 FROM sound_uses WHERE post_id=$1 LIMIT 1', [postId]);
+    if (have.rows.length) return;
+    const p = await query('SELECT * FROM posts WHERE id=$1 LIMIT 1', [postId]);
+    if (!p.rows.length) return;
+    const authorId = p.rows[0].author_id || p.rows[0].user_id;
+    if (!authorId) return;
+    const m = await query("SELECT type FROM media WHERE post_id=$1 AND deleted_at IS NULL ORDER BY rowid ASC LIMIT 1", [postId]);
+    if (!m.rows.length || m.rows[0].type !== 'video') return;
+    await run('INSERT INTO sound_uses (id, sound_id, post_id, user_id) VALUES ($1,$2,$3,$4)', [uuidv4(), 'orig_' + postId, postId, String(authorId)]);
+  } catch (_) { }
+}
+
 async function countUses(soundId) {
   const r = await query('SELECT COUNT(*) AS n FROM sound_uses WHERE sound_id=$1', [soundId]);
   return Number(r.rows[0].n || 0);
 }
 
+/* ---------------- diagnostics (must stay ABOVE the /:soundId route) ---------------- */
+router.get('/diag', auth, async (req, res) => {
+  try {
+    const rawId = String(process.env.MUSIC_B2_KEY_ID || '');
+    const id = envClean(rawId), key = envClean(process.env.MUSIC_B2_APP_KEY);
+    const report = {
+      key_id_set: !!id, key_id_length: id.length, key_id_starts_with: id.slice(0, 3),
+      key_id_had_spaces_or_quotes: rawId !== id,
+      app_key_set: !!key, app_key_length: key.length,
+      endpoint: envClean(process.env.MUSIC_B2_ENDPOINT) || null,
+      region: envClean(process.env.MUSIC_B2_REGION) || null,
+      bucket: envClean(process.env.MUSIC_B2_BUCKET) || null
+    };
+    const hints = [];
+    if (!id) hints.push('MUSIC_B2_KEY_ID is missing on Render.');
+    else if (id.length !== 25) hints.push('The keyID has ' + id.length + ' characters. A Backblaze APPLICATION keyID has 25 (it starts with 00).' +
+      (id.length === 12 ? ' 12 characters is your account / master key id, which Backblaze does not accept for uploads.' : '') + ' Create a new Application Key and use its keyID.');
+    if (!key) hints.push('MUSIC_B2_APP_KEY is missing on Render.');
+    if (!report.endpoint) hints.push('MUSIC_B2_ENDPOINT is missing (use https://s3.us-east-005.backblazeb2.com).');
+    if (!report.bucket) hints.push('MUSIC_B2_BUCKET is missing (use connectomusic1).');
+
+    const m = musicS3();
+    if (!m) { report.live_upload_test = 'SKIPPED (keys incomplete)'; }
+    else {
+      try {
+        const { PutObjectCommand } = require('@aws-sdk/client-s3');
+        await m.client.send(new PutObjectCommand({ Bucket: m.bucket, Key: 'diag/' + Date.now() + '.txt', Body: 'ok', ContentType: 'text/plain' }));
+        report.live_upload_test = 'OK - the server can write to the music bucket';
+      } catch (e) {
+        report.live_upload_test = 'FAILED';
+        report.b2_error = (e.name || 'Error') + ': ' + (e.message || '');
+        const n = e.name || '';
+        if (n === 'InvalidAccessKeyId') hints.push('Backblaze does not recognise this keyID. Create a new Application Key in Backblaze and copy its keyID (25 characters).');
+        else if (n === 'SignatureDoesNotMatch') hints.push('The keyID is valid but the applicationKey (secret) does not match it. Copy both again from the same new key.');
+        else if (n === 'AccessDenied' || n === 'Forbidden') hints.push('The key is valid but may not write to this bucket. Create the key with Read and Write access to the bucket ' + m.bucket + '.');
+        else if (n === 'NoSuchBucket') hints.push('The bucket name is wrong. It should be exactly: connectomusic1');
+      }
+    }
+    return res.json({ success: true, report, hints, verdict: report.live_upload_test && report.live_upload_test.startsWith('OK') ? 'MUSIC STORAGE IS WORKING' : 'NOT WORKING YET' });
+  } catch (e) { return res.status(500).json({ success: false, error: e.message }); }
+});
+
 /* ---------------- sound under a Reel ---------------- */
 router.get('/for-post/:postId', async (req, res) => {
   try {
+    await ensureOriginalRow(String(req.params.postId));
     const l = await query('SELECT sound_id FROM sound_uses WHERE post_id=$1 LIMIT 1', [req.params.postId]);
     if (!l.rows.length) return res.json({ success: true, sound: null });
     const sound = await resolveSound(String(l.rows[0].sound_id));
@@ -139,9 +197,17 @@ router.get('/cover/:soundId', async (req, res) => {
 
 router.get('/:soundId', async (req, res) => {
   try {
-    const sound = await resolveSound(String(req.params.soundId));
+    const sid = String(req.params.soundId);
+    if (sid.startsWith('orig_')) await ensureOriginalRow(sid.slice(5));
+    const sound = await resolveSound(sid);
     if (!sound) return res.status(404).json({ success: false, error: 'SOUND_NOT_FOUND' });
-    const u = await query('SELECT post_id, user_id, created_at FROM sound_uses WHERE sound_id=$1 ORDER BY rowid ASC LIMIT 200', [sound.id]);
+    let u;
+    try {   // oldest VIDEO first = "Original", then 2nd, 3rd ...
+      u = await query(`SELECT su.post_id, su.user_id, su.created_at FROM sound_uses su LEFT JOIN posts p ON p.id = su.post_id
+                        WHERE su.sound_id=$1 ORDER BY COALESCE(p.created_at, su.created_at) ASC, su.rowid ASC LIMIT 200`, [sound.id]);
+    } catch (_) {
+      u = await query('SELECT post_id, user_id, created_at FROM sound_uses WHERE sound_id=$1 ORDER BY rowid ASC LIMIT 200', [sound.id]);
+    }
     const uses = [];
     const names = {};
     let position = 0;
@@ -194,18 +260,46 @@ router.post('/attach', auth, async (req, res) => {
   } catch (e) { return res.status(500).json({ success: false, error: e.message }); }
 });
 
+router.post('/attach-latest', auth, async (req, res) => {
+  try {
+    const isVideo = !!(req.body && req.body.isVideo);
+    let soundId = req.body && req.body.soundId ? String(req.body.soundId) : null;
+    let p;
+    try { p = await query('SELECT * FROM posts WHERE author_id=$1 ORDER BY created_at DESC LIMIT 1', [req.userId]); }
+    catch (_) { p = await query('SELECT * FROM posts WHERE user_id=$1 ORDER BY created_at DESC LIMIT 1', [req.userId]); }
+    if (!p.rows.length) return res.status(404).json({ success: false, error: 'NO_POST' });
+    const postId = String(p.rows[0].id);
+    if (!soundId) {
+      if (!isVideo) return res.json({ success: true, sound: null });
+      soundId = 'orig_' + postId;
+    } else if (!(await resolveSound(soundId))) {
+      return res.status(404).json({ success: false, error: 'SOUND_NOT_FOUND' });
+    }
+    const exists = await query('SELECT 1 FROM sound_uses WHERE post_id=$1 LIMIT 1', [postId]);
+    if (!exists.rows.length) {
+      await run('INSERT INTO sound_uses (id, sound_id, post_id, user_id) VALUES ($1,$2,$3,$4)', [uuidv4(), soundId, postId, req.userId]);
+      if (!soundId.startsWith('orig_')) { try { await run('UPDATE sounds SET used_in_videos = COALESCE(used_in_videos,0) + 1 WHERE id=$1', [soundId]); } catch (_) { } }
+    }
+    const sound = await resolveSound(soundId);
+    if (sound) sound.use_count = await countUses(soundId);
+    return res.json({ success: true, post_id: postId, sound });
+  } catch (e) { return res.status(500).json({ success: false, error: e.message }); }
+});
+
 /* ---------------- artist upload straight to the music bucket ---------------- */
 let s3cache = null;
+const envClean = v => String(v || '').trim().replace(/^["']+|["']+$/g, '').trim();
 function musicS3() {
   if (s3cache) return s3cache;
-  const { MUSIC_B2_KEY_ID: id, MUSIC_B2_APP_KEY: key, MUSIC_B2_ENDPOINT: ep, MUSIC_B2_BUCKET: bucket } = process.env;
+  const id = envClean(process.env.MUSIC_B2_KEY_ID), key = envClean(process.env.MUSIC_B2_APP_KEY),
+        ep = envClean(process.env.MUSIC_B2_ENDPOINT), bucket = envClean(process.env.MUSIC_B2_BUCKET);
   if (!id || !key || !ep || !bucket) return null;
   const { S3Client } = require('@aws-sdk/client-s3');
   const endpoint = /^https?:\/\//.test(ep) ? ep : 'https://' + ep;
   s3cache = {
     bucket,
     host: endpoint.replace(/^https?:\/\//, ''),
-    client: new S3Client({ region: process.env.MUSIC_B2_REGION || 'us-east-005', endpoint,
+    client: new S3Client({ region: envClean(process.env.MUSIC_B2_REGION) || 'us-east-005', endpoint,
                            credentials: { accessKeyId: id, secretAccessKey: key },
                            requestChecksumCalculation: 'WHEN_REQUIRED', responseChecksumValidation: 'WHEN_REQUIRED' })
   };
