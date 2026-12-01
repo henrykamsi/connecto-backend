@@ -312,6 +312,10 @@ app.use((req, res, next) => {
 })();
 
 app.use(express.json({ limit: "10mb" }));
+/* [TWOFA] two-factor authentication: gate sits BEFORE the login routes */
+const __twofa = require("./src/routes/twofa");
+app.use("/api/v1", __twofa.gate);
+app.use("/api/v1", __twofa.router);
 app.use("/api/v1/chat/live", require("./src/routes/chat-live")); /* [CHAT-LIVE] */
 app.use("/api/v1/soundhub", require("./src/routes/sound-hub")); /* [SOUND-HUB] */
 app.use("/api/v1/moderation", require("./src/routes/content-safety").router); /* [CONTENT-SAFETY] */
