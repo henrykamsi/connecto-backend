@@ -80,7 +80,7 @@ async function sendToUser(userId, notification, data = {}) {
     const { query } = require('../db');
 
     const result = await query(
-      "SELECT token FROM device_tokens WHERE user_id=$1 AND active=1",
+      "SELECT token FROM device_tokens WHERE user_id=$1 AND active=1 UNION SELECT token FROM account_push_tokens WHERE user_id=$1 AND active=1",
       [userId]
     );
 

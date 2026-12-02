@@ -316,6 +316,11 @@ app.use(express.json({ limit: "10mb" }));
 const __twofa = require("./src/routes/twofa");
 app.use("/api/v1", __twofa.gate);
 app.use("/api/v1", __twofa.router);
+/* [PHASE2] */
+const __devtrust = require("./src/routes/devicetrust");
+app.use("/api/v1", __devtrust.gate);
+app.use("/api/v1", __devtrust.router);
+app.use("/api/v1", require("./src/routes/phase2").router);
 app.use("/api/v1/chat/live", require("./src/routes/chat-live")); /* [CHAT-LIVE] */
 app.use("/api/v1/soundhub", require("./src/routes/sound-hub")); /* [SOUND-HUB] */
 app.use("/api/v1/moderation", require("./src/routes/content-safety").router); /* [CONTENT-SAFETY] */

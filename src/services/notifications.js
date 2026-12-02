@@ -30,15 +30,28 @@ async function notify({
     ]
   );
 
-  try {
-    await sendToUser(userId,{title,body},{
-      type,
-      target_type:targetType || '',
-      target_id:targetId || '',
-      ...data
-    });
-  } catch (err) {
-    console.error('[FCM]',err.message);
+  // [PHASE2] respect "Turn off" choices (system alerts are never muted)
+  let muted = false;
+  if (!String(type || '').startsWith('SYSTEM')) {
+    try {
+      const m = await query('SELECT 1 FROM notification_mutes WHERE user_id=$1 AND type=$2 LIMIT 1', [userId, type]);
+      muted = m.rows.length > 0;
+    } catch (e) { /* table not created yet */ }
+  }
+
+  if (!muted) {
+    try {
+      await sendToUser(userId,{title,body},{
+        type,
+        target_type:targetType || '',
+        target_id:targetId || '',
+        notification_id:result.rows[0] ? result.rows[0].id : '',
+        recipient_id:userId,
+        ...data
+      });
+    } catch (err) {
+      console.error('[FCM]',err.message);
+    }
   }
 
   return result.rows[0];
