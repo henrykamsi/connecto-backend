@@ -321,6 +321,8 @@ const __devtrust = require("./src/routes/devicetrust");
 app.use("/api/v1", __devtrust.gate);
 app.use("/api/v1", __devtrust.router);
 app.use("/api/v1", require("./src/routes/phase2").router);
+/* [FEEDALGO] */
+app.use("/api/v1", require("./src/routes/feedalgo").router);
 app.use("/api/v1/chat/live", require("./src/routes/chat-live")); /* [CHAT-LIVE] */
 app.use("/api/v1/soundhub", require("./src/routes/sound-hub")); /* [SOUND-HUB] */
 app.use("/api/v1/moderation", require("./src/routes/content-safety").router); /* [CONTENT-SAFETY] */
