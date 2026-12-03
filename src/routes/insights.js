@@ -14,8 +14,8 @@
  *   - Every email Brevo sends (sent / failed).
  *   - Presence: POST /api/v1/presence/ping every ~45s while the app is open.
  *
- * Dashboard:  https://YOUR-RENDER-URL/api/v1/admin/analytics?key=YOUR_ANALYTICS_KEY
- *   (set ANALYTICS_KEY in Render > Environment. Without it the dashboard is OFF.)
+ * Dashboard:  https://YOUR-RENDER-URL/api/v1/admin/analytics
+ *   (sign in with your control panel email + password; ANALYTICS_KEY is optional)
  * ===================================================================== */
 
 const express = require("express");
@@ -284,13 +284,28 @@ router.post("/presence/ping", auth, async (req, res) => {
 });
 
 /* ------------------------------ dashboard data ------------------------------ */
-function adminOk(req) {
+async function adminOk(req) {
+  // Option A: the same email + password you use for the control panel (/control-api/login)
+  try {
+    const h = String(req.headers.authorization || "");
+    if (h.startsWith("Bearer ")) {
+      const hash = crypto.createHash("sha256").update(h.slice(7)).digest("hex");
+      const r = await query(
+        `SELECT s.expires_at, s.revoked_at, a.is_active FROM control_sessions s
+           JOIN control_admins a ON a.id = s.admin_id WHERE s.token_hash = $1 LIMIT 1`, [hash]);
+      const row = r.rows && r.rows[0];
+      if (row && !row.revoked_at && row.is_active && new Date(row.expires_at) > new Date()) return "ok";
+    }
+  } catch (e) { /* fall through */ }
+  // Option B (optional): a secret key in the ANALYTICS_KEY environment variable
   const key = process.env.ANALYTICS_KEY;
-  if (!key) return "off";
-  const given = String(req.headers["x-analytics-key"] || (req.query && req.query.key) || "");
-  const a = crypto.createHash("sha256").update(given).digest();
-  const b = crypto.createHash("sha256").update(key).digest();
-  return crypto.timingSafeEqual(a, b) ? "ok" : "bad";
+  const given = String((req.headers && req.headers["x-analytics-key"]) || "");
+  if (key && given) {
+    const a = crypto.createHash("sha256").update(given).digest();
+    const b = crypto.createHash("sha256").update(key).digest();
+    if (crypto.timingSafeEqual(a, b)) return "ok";
+  }
+  return "bad";
 }
 
 async function one(sql, params) {
@@ -488,17 +503,12 @@ async function summary() {
 }
 
 router.get("/admin/analytics/summary", async (req, res) => {
-  const a = adminOk(req);
-  if (a === "off") return res.status(503).json({ success: false, error: "ANALYTICS_KEY is not set on the server" });
-  if (a !== "ok") return res.status(401).json({ success: false, error: "BAD_KEY" });
+  if ((await adminOk(req)) !== "ok") return res.status(401).json({ success: false, error: "LOGIN_REQUIRED" });
   try { res.json({ success: true, data: await summary() }); }
   catch (e) { res.status(500).json({ success: false, error: e.message }); }
 });
 
 router.get("/admin/analytics", (req, res) => {
-  const a = adminOk(req);
-  if (a === "off") return res.status(503).send("Set ANALYTICS_KEY in Render > Environment, then redeploy.");
-  if (a !== "ok") return res.status(401).send("Wrong key. Open this page with ?key=YOUR_ANALYTICS_KEY");
   res.set("Cache-Control", "no-store").type("html").send(PAGE);
 });
 
@@ -525,6 +535,10 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}.dot{display:inline
 <header><h1>Connecto Insights</h1><small id="st">loading...</small></header><main id="m"></main>
 <script>
 var KEY=new URLSearchParams(location.search).get('key')||'';
+var TOK='';try{TOK=sessionStorage.getItem('ctok')||''}catch(e){}
+function hdr(){var h={};if(KEY)h['x-analytics-key']=KEY;if(TOK)h['Authorization']='Bearer '+TOK;return h}
+function loginForm(msg){document.getElementById('st').textContent='sign in';document.getElementById('m').innerHTML='<div class="box" style="max-width:360px;margin:40px auto"><h3>Admin sign in</h3><p class="mut">Use your control panel email and password.</p><input id="em" type="email" placeholder="Email" style="width:100%;padding:10px;margin:6px 0;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg)"><input id="pw" type="password" placeholder="Password" style="width:100%;padding:10px;margin:6px 0;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg)"><button onclick="doLogin()" style="width:100%;padding:10px;border:0;border-radius:8px;background:var(--acc);color:#fff;font-size:15px">Sign in</button><p class="bad" id="le">'+esc(msg||'')+'</p></div>'}
+function doLogin(){fetch('/control-api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:document.getElementById('em').value,password:document.getElementById('pw').value})}).then(function(r){return r.json()}).then(function(j){if(j&&j.token){TOK=j.token;try{sessionStorage.setItem('ctok',TOK)}catch(e){}load()}else document.getElementById('le').textContent='Wrong email or password'}).catch(function(){document.getElementById('le').textContent='Could not reach the server'})}
 function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
 function n(v){v=Number(v)||0;if(v>=1e6)return (v/1e6).toFixed(1).replace(/\\.0$/,'')+'M';if(v>=1e4)return (v/1e3).toFixed(1).replace(/\\.0$/,'')+'K';return String(v)}
 function K(l,v,s){return '<div class="k"><span>'+esc(l)+'</span><b>'+esc(v)+'</b>'+(s?'<span>'+esc(s)+'</span>':'')+'</div>'}
@@ -533,8 +547,8 @@ function T(title,cols,rows){var h='<div class="box"><h3>'+esc(title)+'</h3><tabl
  (rows||[]).forEach(function(r){h+='<tr>'+cols.map(function(c){var v=typeof c[1]==='function'?c[1](r):r[c[1]];return '<td class="'+(c[2]||'')+'">'+(c[3]?v:esc(v))+'</td>'}).join('')+'</tr>'});return h+'</table></div>'}
 function pair(o){return Object.keys(o||{}).map(function(k){return [k,o[k]]})}
 function load(){
- fetch(location.pathname.replace(/\\/$/,'')+'/summary',{headers:{'x-analytics-key':KEY}}).then(function(r){return r.json()}).then(function(j){
-  if(!j.success){document.getElementById('st').textContent=j.error||'error';return}
+ fetch(location.pathname.replace(/\\/$/,'')+'/summary',{headers:hdr()}).then(function(r){return r.json()}).then(function(j){
+  if(!j.success){if(j.error==='LOGIN_REQUIRED'){loginForm();return}document.getElementById('st').textContent=j.error||'error';return}
   var d=j.data,u=d.users,a=d.active,p=d.presence,po=d.posts,c=d.chat,f=d.funnel,h='';
   h+='<h2>Right now</h2><div class="grid">'+K('Online now',n(p.onlineCount))+K('Offline',n(p.offlineCount))+K('Chatting now',n(p.chattingNow))+K('Online, not chatting',n(p.notChattingNow))+K('Logged-in accounts',n(u.loggedInAccounts))+K('Logged-out accounts',n(u.loggedOutAccounts))+'</div>';
   h+='<h2>Active users</h2><div class="grid">'+K('DAU (24h)',n(a.dau))+K('WAU (7d)',n(a.wau))+K('MAU (30d)',n(a.mau))+K('Stickiness',a.stickiness+'%','DAU / MAU')+K('Day-1 retention',d.retention.day1.percent+'%',d.retention.day1.returned+' of '+d.retention.day1.cohort)+K('Day-7 retention',d.retention.day7.percent+'%',d.retention.day7.returned+' of '+d.retention.day7.cohort)+K('Day-30 retention',d.retention.day30.percent+'%',d.retention.day30.returned+' of '+d.retention.day30.cohort)+'</div>';
@@ -552,7 +566,7 @@ function load(){
   document.getElementById('m').innerHTML=h;document.getElementById('st').textContent='updated '+new Date(d.generatedAt).toLocaleTimeString()+' (refreshes every 30s)';
  }).catch(function(e){document.getElementById('st').textContent='could not load: '+e.message});
 }
-load();setInterval(load,30000);
+load();setInterval(function(){if(TOK||KEY)load()},30000);
 </script></body></html>`;
 
 module.exports = { router, tracker, record, _test: { classify, normalize, summary, flush } };
