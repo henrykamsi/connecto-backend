@@ -129,6 +129,8 @@ async function touchTrusted(userId, d, location) {
 
 /* ------------------------------ login gate ------------------------------ */
 function gate(req, res, next) {
+  // Emergency switch: set DEVICE_APPROVAL=off in Render to turn new-device approval off completely.
+  if (String(process.env.DEVICE_APPROVAL || "on").toLowerCase() === "off") return next();
   if (req.method !== "POST") return next();
   if (!req.path.startsWith("/auth/")) return next();
   if (req.path.startsWith("/auth/2fa/") || req.path.startsWith("/auth/device-approval/")) return next();
@@ -153,6 +155,12 @@ function gate(req, res, next) {
         const now = Date.now();
         const trustCut = now - TRUST_DAYS * 86400000;
 
+        // Old app versions send no device id. They cannot be verified, so for now they log in normally
+        // (set DEVICE_REQUIRE_ID=on later, once everybody has updated the app).
+        if (d.id.startsWith("anon:") && String(process.env.DEVICE_REQUIRE_ID || "off").toLowerCase() !== "on") {
+          return orig(body);
+        }
+
         const mine = await query("SELECT last_seen FROM trusted_devices WHERE user_id=$1 AND device_id=$2", [userId, d.id]);
         if (mine.rows.length && Number(mine.rows[0].last_seen) >= trustCut) {
           await touchTrusted(userId, d, null);
@@ -160,7 +168,7 @@ function gate(req, res, next) {
         }
 
         const others = await query(
-          "SELECT COUNT(*) AS c FROM trusted_devices WHERE user_id=$1 AND device_id<>$2 AND last_seen>=$3",
+          "SELECT COUNT(*) AS c FROM trusted_devices WHERE user_id=$1 AND device_id<>$2 AND last_seen>=$3 AND device_id NOT LIKE 'anon:%'",
           [userId, d.id, trustCut]
         );
         const approvers = Number((others.rows[0] && others.rows[0].c) || 0);
