@@ -90,13 +90,13 @@ async function sendToUser(userId, notification, data = {}) {
 
     const tokens = result.rows.map(x => x.token);
 
-    const response = await getMessaging().sendEachForMulticast({
-      tokens,
-      notification,
-      data: Object.fromEntries(
-        Object.entries(data).map(([k, v]) => [k, String(v)])
-      )
-    });
+    const strData = Object.fromEntries(Object.entries(data).map(([k, v]) => [k, String(v)]));
+    // security alerts are sent as data-only so the app can show "It was me / It wasn't me" buttons even when closed
+    const dataOnly = data && data.type === 'SYSTEM_DEVICE_LOGIN';
+    const msg = dataOnly
+      ? { tokens, android: { priority: 'high' }, data: { ...strData, title: String((notification && notification.title) || ''), body: String((notification && notification.body) || '') } }
+      : { tokens, notification, data: strData };
+    const response = await getMessaging().sendEachForMulticast(msg);
 
     return {
       sent: true,

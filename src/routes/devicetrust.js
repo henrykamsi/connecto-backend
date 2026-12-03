@@ -74,6 +74,11 @@ function ensureTables() {
            user_id TEXT NOT NULL, device_id TEXT NOT NULL, until_ms INTEGER NOT NULL,
            PRIMARY KEY (user_id, device_id))`
       );
+      await run(
+        `CREATE TABLE IF NOT EXISTS device_email_codes (
+           request_id TEXT PRIMARY KEY, code_hash TEXT NOT NULL, expires_at INTEGER NOT NULL,
+           attempts INTEGER NOT NULL DEFAULT 0, sends INTEGER NOT NULL DEFAULT 0, last_sent INTEGER NOT NULL DEFAULT 0)`
+      );
       console.log("[DEVICE] tables ready");
     })().catch((e) => {
       ready = null;
@@ -268,6 +273,123 @@ router.post("/auth/device-approval/poll", async (req, res) => {
   } catch (e) {
     console.error("[DEVICE] poll:", e.message);
     res.status(500).json({ success: false, error: "POLL_FAILED" });
+  }
+});
+
+/* ------------------------------------------------------------------
+ * "I can't use my other device": email a 6-digit code to the account's
+ * email (Brevo). A correct code approves THIS login and trusts this device.
+ * If the account has 2FA, the released login still goes through the 2FA
+ * gate (this path is under /auth/), so the authenticator code is asked next.
+ * ------------------------------------------------------------------ */
+const CODE_TTL_MS = 10 * 60 * 1000;
+const CODE_MAX_ATTEMPTS = 5;
+const CODE_MAX_SENDS = 3;
+const CODE_RESEND_MS = 60 * 1000;
+
+function maskEmail(e) {
+  const [a, b] = String(e).split("@");
+  if (!b) return "your email";
+  return a.slice(0, 2) + "***@" + b;
+}
+const codeHash = (requestId, code) => sha(requestId + ":" + String(code).trim() + ":" + (process.env.JWT_SECRET || ""));
+
+async function loadPending(requestId, pollToken) {
+  const r = await query("SELECT * FROM device_requests WHERE id=$1 LIMIT 1", [String(requestId || "")]);
+  const row = r.rows[0];
+  if (!row || row.poll_hash !== sha(pollToken || "")) return { error: [404, "NOT_FOUND"] };
+  if (row.status !== "pending") return { error: [409, "REQUEST_" + String(row.status).toUpperCase()], row };
+  if (Number(row.expires_at) < Date.now()) {
+    await run("UPDATE device_requests SET status='expired', payload_enc=NULL WHERE id=$1", [row.id]);
+    return { error: [410, "REQUEST_EXPIRED"], row };
+  }
+  return { row };
+}
+
+router.post("/auth/device-approval/email-code/send", async (req, res) => {
+  try {
+    await ensureTables();
+    const { requestId, pollToken } = req.body || {};
+    const got = await loadPending(requestId, pollToken);
+    if (got.error) return res.status(got.error[0]).json({ success: false, error: got.error[1] });
+    const row = got.row;
+
+    const prev = (await query("SELECT * FROM device_email_codes WHERE request_id=$1", [row.id])).rows[0];
+    const now = Date.now();
+    if (prev && Number(prev.sends) >= CODE_MAX_SENDS) {
+      return res.status(429).json({ success: false, error: "TOO_MANY_CODES", message: "Too many codes requested. Wait for the request to expire and log in again." });
+    }
+    if (prev && now - Number(prev.last_sent) < CODE_RESEND_MS) {
+      const wait = Math.ceil((CODE_RESEND_MS - (now - Number(prev.last_sent))) / 1000);
+      return res.status(429).json({ success: false, error: "WAIT", retryAfter: wait, message: "Please wait " + wait + "s before asking for another code." });
+    }
+
+    const u = (await query("SELECT email, first_name FROM users WHERE id=$1 LIMIT 1", [row.user_id])).rows[0];
+    if (!u || !u.email) return res.status(400).json({ success: false, error: "NO_EMAIL", message: "This account has no email address." });
+
+    const code = String(crypto.randomInt(0, 1000000)).padStart(6, "0");
+    const send = global.__sendBrevoEmail;
+    if (typeof send !== "function") return res.status(503).json({ success: false, error: "EMAIL_UNAVAILABLE", message: "Email is not available right now." });
+
+    const html =
+      '<div style="font-family:Arial,sans-serif;max-width:420px;margin:auto">' +
+      '<h2 style="color:#1877F2">Connecto System Notification</h2>' +
+      "<p>Hi " + (u.first_name || "there") + ", someone is trying to log in to your Connecto account from <b>" + (row.label || "a new device") +
+      "</b> near <b>" + (row.location || "an unknown location") + "</b>.</p>" +
+      '<p>Your verification code is:</p><p style="font-size:34px;letter-spacing:8px;font-weight:bold">' + code + "</p>" +
+      "<p>It expires in 10 minutes. If this was not you, do not share this code and change your password.</p></div>";
+    const sent = await send(u.email, "Your Connecto login code: " + code, html);
+    if (!sent || !sent.sent) {
+      console.error("[DEVICE] email send failed:", sent && sent.reason);
+      return res.status(502).json({ success: false, error: "EMAIL_FAILED", message: "Could not send the email. Try again." });
+    }
+
+    await run(
+      `INSERT INTO device_email_codes (request_id,code_hash,expires_at,attempts,sends,last_sent)
+       VALUES ($1,$2,$3,0,1,$4)
+       ON CONFLICT(request_id) DO UPDATE SET code_hash=$2, expires_at=$3, attempts=0, sends=sends+1, last_sent=$4`,
+      [row.id, codeHash(row.id, code), now + CODE_TTL_MS, now]
+    );
+    res.json({ success: true, sentTo: maskEmail(u.email), expiresIn: Math.floor(CODE_TTL_MS / 1000), resendIn: Math.floor(CODE_RESEND_MS / 1000) });
+  } catch (e) {
+    console.error("[DEVICE] email-code send:", e.message);
+    res.status(500).json({ success: false, error: "SEND_FAILED" });
+  }
+});
+
+router.post("/auth/device-approval/email-code/verify", async (req, res) => {
+  try {
+    await ensureTables();
+    const { requestId, pollToken, code } = req.body || {};
+    const got = await loadPending(requestId, pollToken);
+    if (got.error) return res.status(got.error[0]).json({ success: false, error: got.error[1] });
+    const row = got.row;
+
+    const c = (await query("SELECT * FROM device_email_codes WHERE request_id=$1", [row.id])).rows[0];
+    if (!c) return res.status(400).json({ success: false, error: "NO_CODE", message: "Ask for a code first." });
+    if (Number(c.expires_at) < Date.now()) return res.status(410).json({ success: false, error: "CODE_EXPIRED", message: "The code expired. Ask for a new one." });
+    if (Number(c.attempts) >= CODE_MAX_ATTEMPTS) return res.status(429).json({ success: false, error: "TOO_MANY_TRIES", message: "Too many wrong codes. Ask for a new one." });
+
+    const ok = crypto.timingSafeEqual(Buffer.from(codeHash(row.id, code || "")), Buffer.from(c.code_hash));
+    if (!ok) {
+      await run("UPDATE device_email_codes SET attempts = attempts + 1 WHERE request_id=$1", [row.id]);
+      const left = CODE_MAX_ATTEMPTS - Number(c.attempts) - 1;
+      return res.status(400).json({ success: false, error: "WRONG_CODE", attemptsLeft: Math.max(0, left), message: "That code is not right." });
+    }
+
+    // correct: approve this login, trust this device, release the held login (2FA gate may still ask for its code)
+    const payload = JSON.parse(decrypt(row.payload_enc));
+    await run("UPDATE device_requests SET status='released', payload_enc=NULL, decided_at=$2 WHERE id=$1", [row.id, Date.now()]);
+    await run("DELETE FROM device_email_codes WHERE request_id=$1", [row.id]);
+    await run("DELETE FROM device_declines WHERE user_id=$1 AND device_id=$2", [row.user_id, row.device_id]);
+    await touchTrusted(row.user_id, { id: row.device_id, label: row.label, ip: row.ip }, row.location);
+    try {
+      await run("UPDATE notifications SET read_at=COALESCE(read_at,CURRENT_TIMESTAMP) WHERE recipient_id=$1 AND target_type='device_request' AND target_id=$2", [row.user_id, row.id]);
+    } catch (e) { /* cosmetic */ }
+    return res.json(payload);
+  } catch (e) {
+    console.error("[DEVICE] email-code verify:", e.message);
+    res.status(500).json({ success: false, error: "VERIFY_FAILED" });
   }
 });
 

@@ -318,6 +318,7 @@ app.use("/api/v1", __twofa.gate);
 app.use("/api/v1", __twofa.router);
 /* [PHASE2] */
 const __devtrust = require("./src/routes/devicetrust");
+global.__sendBrevoEmail = (typeof sendBrevoEmail === "function") ? sendBrevoEmail : null; /* [DEVICE-EMAIL] */
 app.use("/api/v1", __devtrust.gate);
 app.use("/api/v1", __devtrust.router);
 app.use("/api/v1", require("./src/routes/phase2").router);
