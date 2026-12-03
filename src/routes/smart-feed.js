@@ -131,7 +131,7 @@ function bucketPickC(interestPosts, followPosts, randomPosts, interests, wantI, 
   return { pickedI, pickedF, pickedR };
 }
 
-router.get("/feed/smart", auth, async (req, res) => {
+router.get("/feed/smart-retired", auth, async (req, res) => {
   try {
     const cacheKey = req.userId + "_" + (req.query.limit || 20) + "_" + (req.query.offset || 0);
     if (FEED_CACHE.has(cacheKey)) {

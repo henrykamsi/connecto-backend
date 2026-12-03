@@ -13,7 +13,7 @@
  *   they reach the VIRAL stage. Bad reactions, reports or a warning label
  *   pull a post out of distribution.
  *
- * Switch off at any time:  set env FEED_V2=off  (old feed takes over again).
+ * This is the only feed engine: the old random-mix feed was retired.
  * ===================================================================== */
 
 const express = require("express");
@@ -435,8 +435,7 @@ function diversify(list, limit) {
   return out;
 }
 
-router.get("/feed/smart", auth, async (req, res, next) => {
-  if (!enabled()) return next();
+router.get("/feed/smart", auth, async (req, res) => {
   try {
     await ensureTables();
     const uid = req.userId;
@@ -541,14 +540,35 @@ router.get("/feed/smart", auth, async (req, res, next) => {
       success: true,
       posts: signed,
       mix: CFG.MIX,
+      engine: "connecto-feed-v2",
       emphasis: "ranked",
       pagination: { limit, offset: Number(req.query.offset || 0), returned: signed.length },
       interests_used: [...ctx.interests]
     });
   } catch (e) {
-    console.error("[FEED-V2] feed failed, falling back to old feed:", e.message);
-    next(); // old smart feed answers instead
+    console.error("[FEED-V2] ranking failed, serving the simple safety feed:", e.message);
+    try {
+      const limit = clamp(Number(req.query.limit || 20), 1, 50);
+      const rows = await safeRows(
+        "SELECT " + POST_COLS + " FROM posts p JOIN users u ON u.id=p.author_id LEFT JOIN post_stats s ON s.post_id=p.id WHERE " + BASE_WHERE +
+        " AND COALESCE(p.audience,'everyone')='everyone' AND (p.privacy IS NULL OR p.privacy='public') ORDER BY p.created_at DESC LIMIT " + limit, [req.userId]);
+      const signed = await signMedia(rows.map((r) => ({ ...r, source: "safety" })));
+      res.json({ success: true, posts: signed, engine: "connecto-feed-v2-safety", emphasis: "safety", pagination: { limit, offset: 0, returned: signed.length } });
+    } catch (e2) {
+      res.status(500).json({ success: false, error: "FEED_FAILED" });
+    }
   }
+});
+
+// Open this in a browser to see which feed engine is running: https://YOUR-RENDER-URL/api/v1/feed/engine
+router.get("/feed/engine", (req, res) => {
+  res.json({
+    engine: "connecto-feed-v2",
+    active: true,
+    stages: CFG.STAGE_REACH.map((n) => (Number.isFinite(n) ? n : "unlimited")),
+    viral_stage: CFG.VIRAL_STAGE,
+    view_rule: "one view per person after 10 seconds (or 90% of a clip shorter than 10s)"
+  });
 });
 
 /* ---------------------------------------------------------------------
