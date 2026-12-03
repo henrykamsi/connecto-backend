@@ -119,6 +119,9 @@ function ensureTables() {
         user_id TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL,
         score REAL NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (user_id, kind, key))`);
+      await run(`CREATE TABLE IF NOT EXISTS post_views (
+        id TEXT PRIMARY KEY, post_id TEXT NOT NULL, user_id TEXT NOT NULL,
+        viewed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(post_id, user_id))`);
       await run("CREATE INDEX IF NOT EXISTS idx_post_stats_state ON post_stats(state, stage)");
       try { await run("ALTER TABLE posts ADD COLUMN category TEXT"); } catch (e) {}
       try { await run("ALTER TABLE posts ADD COLUMN view_count INTEGER DEFAULT 0"); } catch (e) {}
@@ -249,17 +252,50 @@ async function tick() {
  * 3) SIGNALS FROM THE APP
  * ------------------------------------------------------------------- */
 
-// Existing app call: "viewed for 2 seconds". We keep the old route working and also record the signal.
-router.post("/posts/:id/view", async (req, res, next) => {
+/**
+ * POST /api/v1/posts/:id/view      body (new app): { watchedMs, durationMs }
+ * A view = ONE per person per post, only after real watching:
+ *   10 seconds, or 90% of the video if the video is shorter than 10 seconds.
+ * Coming back and watching again NEVER adds another view.
+ * Old app versions send no body: they are still counted once (set VIEW_STRICT=on to refuse them).
+ */
+router.post("/posts/:id/view", async (req, res) => {
   try {
     const uid = softUser(req);
-    if (uid) {
-      await ensureTables();
-      await run("INSERT OR IGNORE INTO post_stats (post_id) VALUES ($1)", [req.params.id]);
-      await run("UPDATE post_stats SET views2 = views2 + 1 WHERE post_id=$1", [req.params.id]);
+    if (!uid) return res.status(401).json({ success: false, error: "AUTH_REQUIRED" });
+    await ensureTables();
+    const postId = req.params.id;
+    const post = (await query("SELECT author_id, COALESCE(view_count,0) AS vc FROM posts WHERE id=$1 AND deleted_at IS NULL", [postId])).rows[0];
+    if (!post) return res.status(404).json({ success: false, error: "NOT_FOUND" });
+
+    const body = req.body || {};
+    const hasWatch = body.watchedMs !== undefined && body.watchedMs !== null;
+    if (hasWatch) {
+      const watched = Math.max(0, Number(body.watchedMs) || 0);
+      const dur = Math.max(0, Number(body.durationMs) || 0);
+      const need = dur > 0 && dur < CFG.WATCH_QUALIFIED_MS ? dur * 0.9 : CFG.WATCH_QUALIFIED_MS;
+      if (watched + 400 < need) {
+        return res.json({ success: true, counted: false, reason: "too_short", viewCount: Number(post.vc) });
+      }
+    } else if (String(process.env.VIEW_STRICT || "off").toLowerCase() === "on") {
+      return res.json({ success: true, counted: false, reason: "update_app", viewCount: Number(post.vc) });
     }
-  } catch (e) { /* never block the original route */ }
-  next();
+    if (post.author_id === uid) return res.json({ success: true, counted: false, reason: "own_post", viewCount: Number(post.vc) });
+
+    const ins = await query(
+      "INSERT OR IGNORE INTO post_views (id, post_id, user_id) VALUES ($1,$2,$3) RETURNING id",
+      [uuidv4(), postId, uid]
+    );
+    if (!ins.rows.length) return res.json({ success: true, counted: false, reason: "already_counted", viewCount: Number(post.vc) });
+
+    await run("UPDATE posts SET view_count = COALESCE(view_count,0) + 1 WHERE id=$1", [postId]);
+    await run("INSERT OR IGNORE INTO post_stats (post_id) VALUES ($1)", [postId]);
+    await run("UPDATE post_stats SET views2 = views2 + 1 WHERE post_id=$1", [postId]);
+    res.json({ success: true, counted: true, viewCount: Number(post.vc) + 1 });
+  } catch (e) {
+    console.error("[FEED-V2] view:", e.message);
+    res.status(500).json({ success: false, error: "VIEW_FAILED" });
+  }
 });
 
 async function bump(userId, kind, key, delta) {
