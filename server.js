@@ -54,7 +54,13 @@ async function getProviderCredential(category, provider) {
   }
 }
 
+/* [INSIGHTS-EMAIL] */
 async function sendBrevoEmail(to, subject, htmlContent) {
+  const __r = await __sendBrevoEmailRaw(to, subject, htmlContent);
+  try { if (global.__trackEmail) global.__trackEmail(to, subject, __r); } catch (e) {}
+  return __r;
+}
+async function __sendBrevoEmailRaw(to, subject, htmlContent) {
   const cred = await getProviderCredential("email", "brevo");
   if (!cred) return { sent: false, reason: "NO_BREVO_CREDENTIAL" };
   const apiKey = cred.apiKey || cred.api_key;
@@ -312,6 +318,8 @@ app.use((req, res, next) => {
 })();
 
 app.use(express.json({ limit: "10mb" }));
+/* [INSIGHTS] tracks every action for the analytics dashboard */
+app.use(require("./src/routes/insights").tracker);
 /* [TWOFA] two-factor authentication: gate sits BEFORE the login routes */
 const __twofa = require("./src/routes/twofa");
 app.use("/api/v1", __twofa.gate);
@@ -324,6 +332,8 @@ app.use("/api/v1", __devtrust.router);
 app.use("/api/v1", require("./src/routes/phase2").router);
 /* [FEEDALGO] */
 app.use("/api/v1", require("./src/routes/feedalgo").router);
+/* [INSIGHTS-ROUTES] */
+app.use("/api/v1", require("./src/routes/insights").router);
 app.use("/api/v1/chat/live", require("./src/routes/chat-live")); /* [CHAT-LIVE] */
 app.use("/api/v1/soundhub", require("./src/routes/sound-hub")); /* [SOUND-HUB] */
 app.use("/api/v1/moderation", require("./src/routes/content-safety").router); /* [CONTENT-SAFETY] */
