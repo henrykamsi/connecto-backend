@@ -159,7 +159,7 @@ module.exports = function (router, H) {
     if (!n) return res.status(400).json({ success: false, error: "PICK_AT_LEAST_ONE" });
     await audit(req, "USER_RESTRICTED", "user", id, { items }, await userLabel(id));
     forget(id);
-    if (sec) sec.systemNotice(id, "SYSTEM_STATUS", "Some features on your account were limited for a while. Open Connecto for details.", { refresh: true });
+    if (sec) sec.systemNotice(id, "SYSTEM_STATUS", "Some features on your account were limited for a while. Open Connecto for details.", { refresh: "1" });
     res.json({ success: true, added: n });
   }));
   router.post("/hq/users/:id/restrict-lift", adminAuth, wrap(async (req, res) => {
@@ -180,7 +180,7 @@ module.exports = function (router, H) {
     await sec.createHold(id, reason, req.admin.id);
     if (req.body.forceLogout) await run("INSERT INTO user_force_logout (user_id, after_ms) VALUES ($1,$2) ON CONFLICT(user_id) DO UPDATE SET after_ms=excluded.after_ms", [id, Date.now()]);
     forget(id);
-    await sec.systemNotice(id, "SYSTEM_STATUS", "For your safety, Connecto needs you to verify it's you.", { refresh: true });
+    await sec.systemNotice(id, "SYSTEM_STATUS", "For your safety, Connecto needs you to verify it's you.", { refresh: "1" });
     await audit(req, "SECURITY_HOLD_ON", "user", id, { reason }, await userLabel(id));
     res.json({ success: true });
   }));
@@ -222,19 +222,8 @@ module.exports = function (router, H) {
     await audit(req, "DEVICES_BANNED", "user", id, { n }, await userLabel(id));
     res.json({ success: true, banned: n });
   }));
-  router.get("/hq/devices/banned", adminAuth, wrap(async (req, res) => {
-    const list = await rows(`SELECT b.device_id, b.user_id, b.reason, b.created_at, u.username, u.email
-      FROM banned_devices b LEFT JOIN users u ON u.id=b.user_id ORDER BY b.created_at DESC LIMIT 500`);
-    res.json({ success: true, devices: list });
-  }));
   router.post("/hq/devices/unban", adminAuth, wrap(async (req, res) => {
-    if (req.body && req.body.all === true) {
-      await run("DELETE FROM banned_devices"); cache.devices.clear();
-      await audit(req, "DEVICES_UNBANNED_ALL", "device", "all", null);
-      return res.json({ success: true, all: true });
-    }
     await run("DELETE FROM banned_devices WHERE user_id=$1 OR device_id=$1", [s(req.body.id, 80)]); cache.devices.clear();
-    await audit(req, "DEVICES_UNBANNED", "device", s(req.body.id, 80), null);
     res.json({ success: true });
   }));
 
@@ -254,7 +243,7 @@ module.exports = function (router, H) {
     if (a === "ask") { await sec.askUser(ev.id); note = "Asked the user \"Was this you?\""; }
     else if (a === "email") {
       await sec.createHold(uid, "Verify your email", req.admin.id); forget(uid);
-      await sec.systemNotice(uid, "SYSTEM_STATUS", "Please verify it's you to keep using Connecto.", { refresh: true });
+      await sec.systemNotice(uid, "SYSTEM_STATUS", "Please verify it's you to keep using Connecto.", { refresh: "1" });
       note = "Locked the app until they verify with a code";
     }
     else if (a === "reset") {
