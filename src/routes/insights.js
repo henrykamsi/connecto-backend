@@ -375,13 +375,30 @@ async function summaryRaw() {
   out.users.loggedOutAccounts = Math.max(0, out.users.total - out.users.loggedInAccounts);
 
   /* ---------- active users (DAU / WAU / MAU) ---------- */
-  const activeSql = `SELECT COUNT(*) c FROM (
-      SELECT user_id FROM app_events WHERE user_id IS NOT NULL AND created_at >= $1
-      UNION SELECT user_id FROM sessions WHERE last_seen_at >= $2
-      UNION SELECT user_id FROM presence WHERE last_ping >= $3)`;
-  const act = async (t) => num((await safe(() => one(activeSql, [t, t, t]), {})).c);
-  const dau = await act(t1), wau = await act(t7), mau = await act(t30);
-  out.active = { dau, wau, mau, stickiness: mau ? Math.round((dau / mau) * 100) : 0 };
+  /* DAU/WAU/MAU = distinct people who did ANYTHING (each source is read on its own, so one missing table can't zero the count) */
+  const SOURCES = [
+    ["app_events", "SELECT DISTINCT user_id u FROM app_events WHERE user_id IS NOT NULL AND created_at >= $1"],
+    ["sessions", "SELECT DISTINCT user_id u FROM sessions WHERE last_seen_at >= $1"],
+    ["presence", "SELECT DISTINCT user_id u FROM presence WHERE last_ping >= $1"],
+    ["posts", "SELECT DISTINCT author_id u FROM posts WHERE created_at >= $1"],
+    ["comments", "SELECT DISTINCT author_id u FROM comments WHERE created_at >= $1"],
+    ["reactions", "SELECT DISTINCT user_id u FROM reactions WHERE created_at >= $1"],
+    ["messages", "SELECT DISTINCT sender_id u FROM messages WHERE sent_at >= $1"],
+    ["post_views", "SELECT DISTINCT viewer_id u FROM post_views WHERE created_at >= $1"],
+    ["follows", "SELECT DISTINCT follower_id u FROM follows WHERE created_at >= $1"],
+    ["logins", "SELECT DISTINCT user_id u FROM sessions WHERE created_at >= $1"]
+  ];
+  const usedSources = new Set();
+  const activeSet = async (t) => {
+    const set = new Set();
+    for (const [name, sql] of SOURCES) {
+      try { const r = await many(sql, [t]); if (r.length || true) usedSources.add(name); r.forEach((x) => { if (x.u) set.add(String(x.u)); }); } catch (e) { /* source not available */ }
+    }
+    return set;
+  };
+  const s30 = await activeSet(t30), s7 = await activeSet(t7), s1 = await activeSet(t1);
+  const dau = s1.size, wau = s7.size, mau = s30.size;
+  out.active = { dau, wau, mau, stickiness: mau ? Math.round((dau / mau) * 100) : 0, sources: Array.from(usedSources), note: "Counts every person who posted, commented, reacted, messaged, viewed, followed, logged in or opened the app in the window. Older app versions that do not report opens are still counted through their actions." };
   out.activeTrend = await safe(() => many(
     `SELECT substr(created_at,1,10) d, COUNT(DISTINCT user_id) users, COUNT(*) events
        FROM app_events WHERE created_at >= $1 GROUP BY d ORDER BY d`, [t14]), []);

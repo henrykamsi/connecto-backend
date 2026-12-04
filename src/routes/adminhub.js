@@ -38,7 +38,9 @@ const DURATIONS = {
   "60days": 60 * DAY, "90days": 90 * DAY, "180days": 180 * DAY, "365days": 365 * DAY
 };
 function expiryFor(duration) {
-  const ms = DURATIONS[String(duration)];
+  const d = String(duration || "").toLowerCase().replace(/\s+/g, "");
+  let ms = DURATIONS[d];
+  if (!ms) { const m = d.match(/^(\d+)(min|mins|hour|hours|h|day|days|d)$/); if (m) ms = Number(m[1]) * (/^m/.test(m[2]) ? 60000 : /^h/.test(m[2]) ? 3600000 : DAY); }
   return ms ? iso(Date.now() + ms) : null; // null = forever
 }
 
@@ -70,8 +72,14 @@ async function setMeta(key, value) {
   await run("INSERT INTO admin_meta (key,value) VALUES ($1,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key, value == null ? null : String(value)]);
 }
 
-/* ------------------------------ guard (enforcement) ------------------------------ */
-const cache = { flags: { at: 0, v: {} }, global: { at: 0, v: 0 }, users: new Map() };
+/* ------------------------------ guard v2 (enforcement) ------------------------------ */
+let sec = null;
+try { sec = require("./accountsec"); } catch (e) { console.error("[HQ] accountsec missing:", e.message); }
+const cache = { flags: { at: 0, v: {} }, global: { at: 0, v: 0 }, users: new Map(), ceo: { at: 0, v: new Set() }, hidden: { at: 0, search: new Set(), profile: new Set() }, devices: new Map() };
+
+const KEYS = ["login", "post", "comment", "react", "message", "follow", "call", "upload", "feed", "reels", "search", "profile_hidden", "search_hidden", "no_viral", "no_notify"];
+const ALIAS = { posting: "post", story: "post", stories: "post", publish: "post", commenting: "comment", like: "react", reaction: "react", messaging: "message", chat: "message", dm: "message", calls: "call", calling: "call", following: "follow", media: "upload", photo: "upload", video: "upload" };
+function canon(x) { const k = String(x || "").toLowerCase().trim(); return ALIAS[k] || k; }
 
 async function flags() {
   if (Date.now() - cache.flags.at < 10000) return cache.flags.v;
@@ -87,30 +95,57 @@ async function globalLogoutAfter() {
   cache.global = { at: Date.now(), v };
   return v;
 }
+async function ceoSet() {
+  if (Date.now() - cache.ceo.at < 20000) return cache.ceo.v;
+  const raw = (await getMeta("ceo_user_ids")) || "";
+  const v = new Set(raw.split(",").map((x) => x.trim()).filter(Boolean));
+  cache.ceo = { at: Date.now(), v };
+  return v;
+}
+async function hiddenSets() {
+  if (Date.now() - cache.hidden.at < 30000) return cache.hidden;
+  const t = nowIso();
+  const search = new Set(), profile = new Set();
+  for (const r of await rows("SELECT user_id, restrictions FROM user_restrictions WHERE expires_at IS NULL OR expires_at > $1", [t])) {
+    let l = []; try { l = JSON.parse(r.restrictions).map(canon); } catch (e) { /* ignore */ }
+    if (l.includes("search_hidden") || l.includes("profile_hidden")) search.add(r.user_id);
+    if (l.includes("profile_hidden")) profile.add(r.user_id);
+  }
+  cache.hidden = { at: Date.now(), search, profile };
+  return cache.hidden;
+}
 async function userState(uid) {
   const c = cache.users.get(uid);
   if (c && Date.now() - c.at < 20000) return c.v;
   const t = nowIso();
-  const [b, su, re, fl] = await Promise.all([
+  const [b, su, re, fl, hold] = await Promise.all([
     one("SELECT reason, expires_at FROM user_blocks WHERE user_id=$1 AND (expires_at IS NULL OR expires_at > $2) ORDER BY blocked_at DESC LIMIT 1", [uid, t]),
     one("SELECT reason, expires_at FROM user_suspensions WHERE user_id=$1 AND (expires_at IS NULL OR expires_at > $2) ORDER BY suspended_at DESC LIMIT 1", [uid, t]),
-    rows("SELECT restrictions FROM user_restrictions WHERE user_id=$1 AND (expires_at IS NULL OR expires_at > $2)", [uid, t]),
-    one("SELECT after_ms FROM user_force_logout WHERE user_id=$1", [uid])
+    rows("SELECT restrictions, expires_at FROM user_restrictions WHERE user_id=$1 AND (expires_at IS NULL OR expires_at > $2)", [uid, t]),
+    one("SELECT after_ms FROM user_force_logout WHERE user_id=$1", [uid]),
+    sec ? sec.holdState(uid) : null
   ]);
-  const restr = new Set();
-  re.forEach((r) => { try { JSON.parse(r.restrictions).forEach((x) => restr.add(String(x).toLowerCase())); } catch (e) { /* ignore */ } });
-  const v = { blocked: b, suspended: su, restr, forceAfter: fl ? num(fl.after_ms) : 0 };
+  const restr = new Map(); // key -> expires_at (null = forever)
+  re.forEach((r) => {
+    try { JSON.parse(r.restrictions).forEach((x) => { const k = canon(x); if (!restr.has(k) || restr.get(k) !== null) restr.set(k, r.expires_at || null); }); } catch (e) { /* ignore */ }
+  });
+  const v = { blocked: b, suspended: su, restr, forceAfter: fl ? num(fl.after_ms) : 0, hold };
   if (cache.users.size > 5000) cache.users.clear();
   cache.users.set(uid, { at: Date.now(), v });
   return v;
 }
-function forget(uid) { if (uid) cache.users.delete(String(uid)); else cache.users.clear(); }
+function forget(uid) { if (uid) { cache.users.delete(String(uid)); if (sec) sec.forgetHold(String(uid)); } else { cache.users.clear(); if (sec) sec.forgetHold(); } cache.hidden.at = 0; cache.ceo.at = 0; }
 
 function restrictionFor(method, path) {
-  if (method === "GET") return null;
+  if (method === "GET") {
+    if (/^\/feed/.test(path)) return "feed";
+    if (/^\/reels/.test(path)) return "reels";
+    if (/^\/search/.test(path)) return "search";
+    return null;
+  }
   if (/^\/posts\/:id\/comments?$/.test(path)) return "comment";
   if (/^\/posts\/:id\/(react|reaction|reactions|like)/.test(path)) return "react";
-  if (/^\/posts$/.test(path) || /^\/stories/.test(path)) return "post";
+  if (/^\/posts$/.test(path) || /^\/stories/.test(path) || /^\/reels$/.test(path)) return "post";
   if (/\/messages$/.test(path)) return "message";
   if (/^\/calls/.test(path)) return "call";
   if (/\/follow$/.test(path)) return "follow";
@@ -122,10 +157,29 @@ function normPath(p) {
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, ":id")
     .replace(/\/[0-9]{3,}(?=\/|$)/g, "/:id").replace(/\/+$/, "") || "/";
 }
-const RESTRICT_WORDS = {
-  post: ["post", "posting", "story", "stories", "publish"], comment: ["comment", "commenting"], react: ["react", "like", "reaction"],
-  message: ["message", "messaging", "chat", "dm"], call: ["call", "calls", "calling"], follow: ["follow", "following"], upload: ["upload", "media", "photo", "video"]
+const RESTRICT_TEXT = {
+  login: "Logging in", post: "Posting", comment: "Commenting", react: "Reacting", message: "Messaging", follow: "Following people",
+  call: "Calling", upload: "Uploading", feed: "Your feed", reels: "Reels", search: "Search"
 };
+/* feature switch -> what it turns off (a switch set to "false" blocks it) */
+const SWITCHES = [
+  ["posting_enabled", "POST", /^\/posts$/, "Posting is paused right now."],
+  ["stories_enabled", "POST", /^\/stories/, "Stories are paused right now."],
+  ["comments_enabled", "POST", /^\/posts\/:id\/comments?$/, "Commenting is paused right now."],
+  ["reactions_enabled", "POST", /^\/posts\/:id\/(react|reaction|reactions|like)/, "Reactions are paused right now."],
+  ["follows_enabled", "POST", /\/follow$/, "Following is paused right now."],
+  ["reels_enabled", "GET", /^\/reels/, "Reels are paused right now."],
+  ["search_enabled", "GET", /^\/search/, "Search is paused right now."],
+  ["feed_enabled", "GET", /^\/feed/, "The feed is paused right now."],
+  ["chat_enabled", "POST", /\/messages$/, "Chat is paused right now."],
+  ["calls_enabled", "*", /^\/calls/, "Calls are paused right now."]
+];
+const SAFE_WRITE = /^\/(auth|security|account|system|track|presence|notifications|device|devices|2fa|twofa)(\/|$)/;
+const HOLD_OK = /^\/(security\/hold|account\/status|auth\/logout|system\/status|notifications|track|presence)/;
+const WRITE_CHECK = /^\/(posts|stories|reels|comments|users\/(me|profile)|profile|bio|messages)/;
+
+function sendErr(res, status, error, extra) { return res.status(status).json({ success: false, error, ...extra }); }
+function remaining(exp) { return exp || null; }
 
 async function guard(req, res, next) {
   try {
@@ -134,50 +188,118 @@ async function guard(req, res, next) {
     const path = normPath(raw);
     if (path.startsWith("/hq") || path.startsWith("/" + PANEL_SLUG) || path === "/system/status" || path === "/health") return next();
     await ensureTables().catch(() => {});
-    const f = await flags();
     const method = req.method;
     if (method === "OPTIONS") return next();
+    const f = await flags();
 
-    if (f.maintenance_mode === "true") {
-      return res.status(503).json({ success: false, error: "MAINTENANCE", maintenance: true, message: (await getMeta("maintenance_message")) || "Connecto is being upgraded. Please check back soon." });
-    }
-    if (f.signup_enabled === "false" && method === "POST" && /^\/auth\/(register|signup|sign-up)/.test(path)) {
-      return res.status(403).json({ success: false, error: "SIGNUP_DISABLED", message: "New sign-ups are paused right now." });
-    }
-    if (f.feed_enabled === "false" && method === "GET" && /^\/feed/.test(path)) {
-      return res.status(503).json({ success: false, error: "FEATURE_DISABLED", message: "The feed is paused right now." });
-    }
-    if (f.chat_enabled === "false" && method === "POST" && /\/messages$/.test(path)) {
-      return res.status(503).json({ success: false, error: "FEATURE_DISABLED", message: "Chat is paused right now." });
-    }
-    if (f.calls_enabled === "false" && /^\/calls/.test(path)) {
-      return res.status(503).json({ success: false, error: "FEATURE_DISABLED", message: "Calls are paused right now." });
-    }
-    if (f.image_upload_enabled === "false" && f.video_upload_enabled === "false" && method === "POST" && /^\/media/.test(path)) {
-      return res.status(503).json({ success: false, error: "FEATURE_DISABLED", message: "Uploads are paused right now." });
-    }
-
+    let uid = null, payload = null;
     const h = req.headers.authorization || "";
-    if (!h.startsWith("Bearer ")) return next();
-    let payload;
-    try { payload = jwt.verify(h.slice(7), env.jwt.secret); } catch (e) { return next(); } // normal auth will answer
-    const uid = payload && payload.sub;
+    if (h.startsWith("Bearer ")) {
+      try { payload = jwt.verify(h.slice(7), env.jwt.secret); uid = payload && payload.sub ? String(payload.sub) : null; } catch (e) { payload = null; }
+    }
+    const ceo = !!(uid && (await ceoSet()).has(uid));
+
+    if (!ceo) {
+      if (f.maintenance_mode === "true") {
+        return sendErr(res, 503, "MAINTENANCE", { maintenance: true, message: (await getMeta("maintenance_message")) || "Connecto is being updated. Please come back soon." });
+      }
+      if (f.signup_enabled === "false" && method === "POST" && /^\/auth\/(register|signup|sign-up)/.test(path)) {
+        return sendErr(res, 403, "SIGNUP_DISABLED", { message: "New sign-ups are paused right now." });
+      }
+      if (f.login_enabled === "false" && method === "POST" && /^\/auth\/login/.test(path)) {
+        return sendErr(res, 503, "FEATURE_DISABLED", { message: "Logging in is paused right now. Please try again later." });
+      }
+      if (f.read_only_mode === "true" && method !== "GET" && method !== "HEAD" && !SAFE_WRITE.test(path)) {
+        return sendErr(res, 503, "FEATURE_DISABLED", { message: "Connecto is in read-only mode right now. You can browse, but not post or send." });
+      }
+      for (const [flag, m, re, msg] of SWITCHES) {
+        if (f[flag] === "false" && (m === "*" || m === method) && re.test(path)) return sendErr(res, 503, "FEATURE_DISABLED", { message: msg });
+      }
+      if (f.image_upload_enabled === "false" && f.video_upload_enabled === "false" && method === "POST" && /^\/media/.test(path)) {
+        return sendErr(res, 503, "FEATURE_DISABLED", { message: "Uploads are paused right now." });
+      }
+      if (sec) {
+        const dev = String(req.headers["x-device-id"] || "").slice(0, 80);
+        if (dev) {
+          let bd = cache.devices.get(dev);
+          if (!bd || Date.now() - bd.at > 30000) {
+            bd = { at: Date.now(), v: !!(await one("SELECT 1 x FROM banned_devices WHERE device_id=$1", [dev])) };
+            if (cache.devices.size > 3000) cache.devices.clear();
+            cache.devices.set(dev, bd);
+          }
+          if (bd.v) return sendErr(res, 403, "ACCOUNT_BLOCKED", { blocked: true, reason: "This device is not allowed on Connecto.", expires_at: null });
+        }
+      }
+    }
+
+    /* login attempt: tell blocked / suspended / login-restricted people WHY */
+    if (method === "POST" && /^\/auth\/login/.test(path) && !ceo) {
+      const b = req.body || {};
+      const ident = s(b.identifier || b.email || b.username || b.mobile || b.phone, 120).toLowerCase();
+      if (ident) {
+        const u = await one("SELECT id FROM users WHERE lower(email)=$1 OR lower(username)=$1 OR lower(COALESCE(mobile,''))=$1 LIMIT 1", [ident]);
+        if (u && !(await ceoSet()).has(String(u.id))) {
+          const st = await userState(String(u.id));
+          if (st.blocked) return sendErr(res, 403, "ACCOUNT_BLOCKED", { blocked: true, reason: st.blocked.reason || "", expires_at: st.blocked.expires_at || null });
+          if (st.suspended) return sendErr(res, 403, "ACCOUNT_SUSPENDED", { suspended: true, reason: st.suspended.reason || "", expires_at: st.suspended.expires_at || null });
+          if (st.restr.has("login")) return sendErr(res, 403, "ACCOUNT_SUSPENDED", { suspended: true, reason: "Logging in to this account is temporarily restricted.", expires_at: st.restr.get("login") });
+        }
+      }
+      return next();
+    }
+
     if (!uid) return next();
 
     const g = await globalLogoutAfter();
-    const st = await userState(String(uid));
+    const st = await userState(uid);
     const issued = num(payload.iat) * 1000;
     if (issued && (issued < g || issued < st.forceAfter)) {
-      return res.status(401).json({ success: false, error: "INVALID_SESSION", forcedLogout: true, message: "You were signed out by Connecto. Please log in again." });
+      return sendErr(res, 401, "INVALID_SESSION", { forcedLogout: true, message: "You were signed out by Connecto. Please log in again." });
     }
-    if (st.blocked) return res.status(403).json({ success: false, error: "ACCOUNT_BLOCKED", blocked: true, reason: st.blocked.reason || "", expires_at: st.blocked.expires_at || null });
-    if (st.suspended) return res.status(403).json({ success: false, error: "ACCOUNT_SUSPENDED", suspended: true, reason: st.suspended.reason || "", expires_at: st.suspended.expires_at || null });
-    if (st.restr.size) {
+    if (sec) sec.captureGeo(uid, req.headers["x-forwarded-for"] || req.ip);
+
+    if (!ceo) {
+      if (st.blocked) return sendErr(res, 403, "ACCOUNT_BLOCKED", { blocked: true, reason: st.blocked.reason || "", expires_at: st.blocked.expires_at || null });
+      if (st.suspended) return sendErr(res, 403, "ACCOUNT_SUSPENDED", { suspended: true, reason: st.suspended.reason || "", expires_at: st.suspended.expires_at || null });
+      if (st.restr.has("login") && path !== "/account/status" && path !== "/auth/logout") {
+        return sendErr(res, 403, "ACCOUNT_SUSPENDED", { suspended: true, reason: "Access to this account is temporarily restricted.", expires_at: st.restr.get("login") });
+      }
+      if (st.hold && !HOLD_OK.test(path)) {
+        return sendErr(res, 403, "SECURITY_HOLD", { hold: true, reason: st.hold.reason || "Security check required", message: "Verify it's you to continue." });
+      }
       const need = restrictionFor(method, path);
-      if (need) {
-        const words = RESTRICT_WORDS[need] || [need];
-        if (words.some((w) => st.restr.has(w)) || st.restr.has("all")) {
-          return res.status(403).json({ success: false, error: "RESTRICTED", restriction: need, message: "Your account is restricted from doing this right now." });
+      if (need && (st.restr.has(need) || st.restr.has("all"))) {
+        const exp = st.restr.get(need) || st.restr.get("all");
+        return sendErr(res, 403, "RESTRICTED", { restriction: need, expires_at: exp || null, message: (RESTRICT_TEXT[need] || "This") + " is temporarily restricted on your account." });
+      }
+      if (/^\/users\/:id$/.test(path) && method === "GET") {
+        const tid = (raw.split("/").filter(Boolean).pop() || "");
+        if (tid && tid !== uid && (await hiddenSets()).profile.has(tid)) return sendErr(res, 404, "NOT_FOUND", { message: "User not found." });
+      }
+    }
+
+    /* hate-speech filter: refuse on write, mask on read */
+    if (sec && !ceo) {
+      const re = await sec.matcher();
+      if (re) {
+        if ((method === "POST" || method === "PUT" || method === "PATCH") && WRITE_CHECK.test(path) && req.body && sec.scanBody(req.body, re, 0)) {
+          if (insights && insights.record) insights.record({ user_id: uid, name: "content_blocked", path, ok: false, device_id: req.headers["x-device-id"] });
+          return sendErr(res, 422, "CONTENT_POLICY", { message: "This contains language that is not allowed on Connecto. Please edit it and try again." });
+        }
+      }
+      if (method === "GET" && /^\/(feed|search|posts|reels|comments|users|stories|explore|trending|hashtags|tags)/.test(path)) {
+        const hid = /^\/(search|feed|explore|trending)/.test(path) ? await hiddenSets() : null;
+        if (re || (hid && hid.search.size)) {
+          const orig = res.json.bind(res);
+          res.json = (body) => {
+            try {
+              if (body && typeof body === "object") {
+                if (hid && hid.search.size) body = sec.dropHidden(body, hid.search, 0);
+                if (re) body = sec.maskDeep(body, re, 0);
+              }
+            } catch (e) { /* never break a response */ }
+            return orig(body);
+          };
         }
       }
     }
@@ -191,22 +313,6 @@ global.__emailsEnabled = async function () {
 };
 
 /* ------------------------------ public status ------------------------------ */
-router.get("/system/status", async (req, res) => {
-  try {
-    const f = await flags();
-    res.json({
-      success: true,
-      maintenance: f.maintenance_mode === "true",
-      message: (await getMeta("maintenance_message")) || "",
-      minAppVersion: num(await getMeta("min_app_version")),
-      signupEnabled: f.signup_enabled !== "false",
-      chatEnabled: f.chat_enabled !== "false",
-      callsEnabled: f.calls_enabled !== "false",
-      feedEnabled: f.feed_enabled !== "false"
-    });
-  } catch (e) { res.json({ success: true, maintenance: false }); }
-});
-
 /* ------------------------------ admin auth ------------------------------ */
 async function adminAuth(req, res, next) {
   try {
@@ -584,6 +690,10 @@ router.post("/hq/maintenance", adminAuth, wrap(async (req, res) => {
   await run("UPDATE feature_flags SET value=$1, updated_by=$2, updated_at=CURRENT_TIMESTAMP WHERE key='maintenance_mode'", [on ? "true" : "false", req.admin.id]);
   cache.flags.at = 0;
   await audit(req, on ? "MAINTENANCE_ON" : "MAINTENANCE_OFF", "switch", "maintenance_mode");
+  if (global.__hqBroadcast) {
+    if (on) global.__hqBroadcast("SYSTEM_STATUS", "Connecto is being updated", "We are updating the app. Please come back in a little while.");
+    else global.__hqBroadcast("SYSTEM_MAINTENANCE", "Connecto is back", "The update is finished. Thanks for waiting. Open the app to continue.");
+  }
   res.json({ success: true });
 }));
 router.post("/hq/min-version", adminAuth, wrap(async (req, res) => {
@@ -598,6 +708,7 @@ router.post("/hq/global-logout", adminAuth, wrap(async (req, res) => {
   cache.global.at = 0;
   await rows("UPDATE sessions SET revoked_at=CURRENT_TIMESTAMP WHERE revoked_at IS NULL");
   await audit(req, "GLOBAL_LOGOUT", "switch", "global_logout", { at: t });
+  forget();
   res.json({ success: true });
 }));
 
@@ -611,11 +722,15 @@ const fs = require("fs");
 const path = require("path");
 function panelFile(name) { return fs.readFileSync(path.join(__dirname, "adminhub-assets", name), "utf8"); }
 router.get("/" + PANEL_SLUG, (req, res) => {
-  res.set({ "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'" })
+  res.set({ "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: blob:; media-src 'self' https: blob:; connect-src 'self'; frame-ancestors 'none'" })
     .type("html").send(panelFile("panel.html").replace(/__SLUG__/g, PANEL_SLUG));
 });
 router.get("/" + PANEL_SLUG + "/app.js", (req, res) => {
   res.set({ "Cache-Control": "no-store", "X-Robots-Tag": "noindex" }).type("application/javascript").send(panelFile("panel.js"));
 });
+
+/* v2 extras */
+require("./adminhub2")(router, { adminAuth, audit, wrap, rows, one, s, num, iso, nowIso, expiryFor, forget, userLabel, getMeta, setMeta, cache, flags, userState, canon, KEYS, PANEL_SLUG, sec });
+if (sec) { sec.setChangeHook((uid) => forget(uid)); router.use("/", sec.router); }
 
 module.exports = { router, guard, PANEL_SLUG, _test: { expiryFor, restrictionFor, normPath, userState } };

@@ -69,7 +69,7 @@
   }
 
   /* ---------------- shell ---------------- */
-  var TABS = [['overview', 'Overview'], ['users', 'Users'], ['posts', 'Posts'], ['reports', 'Reports'], ['messages', 'Messages'], ['safety', 'Safety'], ['orgs', 'Organizations'], ['switches', 'Switches'], ['audit', 'Audit']];
+  var TABS = [['overview', 'Overview'], ['users', 'Users'], ['posts', 'Posts'], ['suspicious', 'Suspicious'], ['reports', 'Reports'], ['comments', 'Comments'], ['messages', 'Messages'], ['safety', 'Safety'], ['geo', 'Locations'], ['credentials', 'Credentials'], ['switches', 'Switches'], ['live', 'Live'], ['orgs', 'Organizations'], ['audit', 'Audit']];
   function shell() {
     app.innerHTML = '<header><div class="top"><div class="brand">Connecto <i>HQ</i></div><div><span class="mut" style="font-size:12px">' + esc(S.admin ? S.admin.email : '') + '</span> <button class="btn s" data-act="logout">Sign out</button></div></div><div class="nav">' +
       TABS.map(function (t) { return '<button data-act="tab" data-tab="' + t[0] + '" class="' + (S.tab === t[0] ? 'on' : '') + '">' + t[1] + '</button>'; }).join('') + '</div></header><main id="view"><div class="mut">Loading...</div></main>';
@@ -80,7 +80,7 @@
     var t = S.tab;
     document.querySelectorAll('.nav button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-tab') === t); });
     view('<div class="mut">Loading...</div>');
-    ({ overview: vOverview, users: vUsers, posts: vPosts, reports: vReports, messages: vMessages, safety: vSafety, orgs: vOrgs, switches: vSwitches, audit: vAudit })[t]();
+    ({ overview: vOverview, users: vUsers, posts: vPosts, reports: vReports, messages: vMessages, safety: vSafety, orgs: vOrgs, switches: vSwitches, audit: vAudit, suspicious: vSuspicious, comments: vComments, geo: vGeo, credentials: vCreds, live: vLive })[t]();
   }
 
   /* ---------------- overview ---------------- */
@@ -135,9 +135,12 @@
   function pager(page, size, total, act) {
     return '<div class="pager"><button class="btn s" data-act="' + act + '" data-d="-1" ' + (page <= 0 ? 'disabled' : '') + '>Previous</button><span class="mut">Page ' + (page + 1) + ' of ' + Math.max(1, Math.ceil(total / size)) + '</span><button class="btn s" data-act="' + act + '" data-d="1" ' + ((page + 1) * size >= total ? 'disabled' : '') + '>Next</button></div>';
   }
+  var RKEYS = [['login', 'Log in'], ['post', 'Post'], ['comment', 'Comment'], ['react', 'React / like'], ['message', 'Send messages'], ['follow', 'Follow'], ['call', 'Calls'], ['upload', 'Upload media'], ['feed', 'Feed will not load'], ['reels', 'Reels will not load'], ['search', 'Search'], ['profile_hidden', 'Profile hidden from others'], ['search_hidden', 'Hidden from search'], ['no_viral', 'Posts never go viral'], ['no_notify', 'Others not notified of their actions']];
+  var RDUR = [['', 'Off'], ['1hour', '1 hour'], ['24hours', '24 hours'], ['72hours', '72 hours'], ['144hours', '144 hours'], ['7days', '7 days'], ['30days', '30 days'], ['forever', 'Forever']];
   var DUR = [['1hour', '1 hour'], ['24hours', '24 hours'], ['7days', '7 days'], ['30days', '30 days'], ['90days', '90 days'], ['365days', '1 year'], ['forever', 'Forever']];
   function openUser(id) {
-    hq('/users/' + id).then(function (j) {
+    Promise.all([hq('/users/' + id), hq('/users/' + id + '/extra').catch(function () { return {}; })]).then(function (rs) {
+      var j = rs[0], X = rs[1] || {};
       var u = j.user, st = j.stats, h = '<h3>' + esc(nm(u)) + (u.is_verified ? ' ✓' : '') + '</h3><div class="sub">@' + esc(u.username) + ' · ' + esc(u.email) + '<br>' + esc([u.state, u.country].filter(Boolean).join(', ') || 'Unknown location') + ' · joined ' + when(u.created_at) + '</div>';
       h += '<div class="grid" style="margin-top:10px">' + K('Posts', n(st.posts)) + K('Followers', n(st.followers)) + K('Following', n(st.following)) + K('Messages sent', n(st.messages)) + K('Comments', n(st.comments)) + K('Reports against', n(st.reportsAgainst)) + '</div>';
       var tags = '';
@@ -146,11 +149,17 @@
       if (j.restriction) tags += '<span class="tag y">restricted: ' + esc([].concat(j.restriction.restrictions || []).join(', ')) + '</span>';
       tags += j.twofa ? '<span class="tag g">2FA on</span>' : '<span class="tag">2FA off</span>';
       if (u.account_status === 'deleted') tags += '<span class="tag r">account deleted</span>';
+      (X.restrictions || []).forEach(function (r) { tags += '<span class="tag y">' + esc(r.key.replace(/_/g, ' ')) + ' ' + (r.expires_at ? 'until ' + new Date(r.expires_at).toLocaleString() : 'forever') + ' <a href="#" data-act="u-rlift" data-key="' + esc(r.key) + '" data-id="' + esc(u.id) + '">x</a></span>'; });
+      if (X.hold) tags += '<span class="tag r">app locked: ' + esc(X.hold.reason || 'verification') + '</span>';
+      if (X.isCeo) tags += '<span class="tag g">CEO bypass</span>';
+      if ((X.strikes || []).length) tags += '<span class="tag y">' + X.strikes.length + ' strike(s)</span>';
       h += '<div style="margin-top:8px">' + tags + '</div>';
+      if (X.geo) { var ipg = (X.geo.ip || [])[0], ty = X.geo.typed || {}; h += '<div class="sub" style="margin-top:8px"><b>IP location</b> (from the network): ' + esc(ipg ? [ipg.city, ipg.region, ipg.country].filter(Boolean).join(', ') + ' · ' + ipg.ip : 'not captured yet') + '<br><b>Profile location</b> (typed by the user): ' + esc([ty.city, ty.state, ty.country].filter(Boolean).join(', ') || ty.text || 'not given') + '</div>'; }
       var a = 'data-id="' + esc(u.id) + '"';
       h += '<div class="acts">' +
-        '<button class="btn d s" data-act="u-block" ' + a + '>Block</button><button class="btn d s" data-act="u-suspend" ' + a + '>Suspend</button><button class="btn s" data-act="u-restrict" ' + a + '>Restrict</button>' +
-        ((j.block || j.suspension || j.restriction) ? '<button class="btn p s" data-act="u-lift" ' + a + '>Lift all</button>' : '') +
+        '<button class="btn d s" data-act="u-block" ' + a + '>Block</button><button class="btn d s" data-act="u-suspend" ' + a + '>Suspend</button><button class="btn s" data-act="u-restrict" ' + a + '>Restrict...</button>' +
+        '<button class="btn s" data-act="u-warn" ' + a + '>Policy violation / warn</button><button class="btn s" data-act="u-hold" ' + a + '>Lock app until verified</button>' + (X.hold ? '<button class="btn p s" data-act="u-holdlift" ' + a + '>Unlock app</button>' : '') + '<button class="btn s" data-act="u-ceo" data-on="' + (X.isCeo ? 0 : 1) + '" ' + a + '>' + (X.isCeo ? 'Remove CEO bypass' : 'Make CEO (bypass)') + '</button><button class="btn d s" data-act="u-bandev" ' + a + '>Ban their devices</button>' +
+        ((j.block || j.suspension || j.restriction || (X.restrictions || []).length) ? '<button class="btn p s" data-act="u-lift" ' + a + '>Lift all</button>' : '') +
         '<button class="btn s" data-act="u-logout" ' + a + '>Log out user</button><button class="btn s" data-act="u-logout2" ' + a + '>Log out + forget devices</button>' +
         '<button class="btn s" data-act="u-verify" data-on="' + (u.is_verified ? 0 : 1) + '" ' + a + '>' + (u.is_verified ? 'Remove verified' : 'Verify') + '</button>' +
         '<button class="btn s" data-act="u-2fa" ' + a + '>Reset 2FA</button><button class="btn s" data-act="u-reset" ' + a + '>Send password reset email</button><button class="btn s" data-act="u-email" ' + a + '>Change email</button>' +
@@ -166,13 +175,19 @@
     var done = function (msg) { return function () { toast(msg); closeSheet(); render(); }; };
     if (act === 'u-block') form('Block this user', 'They are signed out and cannot use the app.', [{ name: 'duration', label: 'For how long', type: 'select', options: DUR, value: 'forever' }, { name: 'reason', label: 'Reason (the user can see it)', type: 'textarea' }], 'Block', function (v) { hq('/users/' + id + '/block', 'POST', v).then(done('User blocked')).catch(fail); }, true);
     else if (act === 'u-suspend') form('Suspend this user', 'Temporary. They are signed out until it ends.', [{ name: 'duration', label: 'For how long', type: 'select', options: DUR.slice(0, 6), value: '7days' }, { name: 'reason', label: 'Reason', type: 'textarea' }], 'Suspend', function (v) { hq('/users/' + id + '/suspend', 'POST', v).then(done('User suspended')).catch(fail); }, true);
-    else if (act === 'u-restrict') form('Restrict this user', 'They can still use the app, but not the things you tick.', [{ name: 'restrictions', label: 'Cannot do', type: 'checks', options: [['post', 'Post'], ['comment', 'Comment'], ['react', 'React'], ['message', 'Send messages'], ['call', 'Call'], ['follow', 'Follow'], ['upload', 'Upload media']] }, { name: 'duration', label: 'For how long', type: 'select', options: DUR, value: '30days' }], 'Restrict', function (v) { hq('/users/' + id + '/restrict', 'POST', v).then(done('Restriction applied')).catch(fail); });
+    else if (act === 'u-restrict') form('Restrict this user', 'Pick what to switch off and for how long. Each one has its own timer. They can still use everything else.', RKEYS.map(function (k) { return { name: k[0], label: k[1], type: 'select', options: RDUR, value: '' }; }), 'Apply', function (v) { var items = []; RKEYS.forEach(function (k) { if (v[k[0]]) items.push({ key: k[0], duration: v[k[0]] }); }); if (!items.length) return toast('Pick at least one'); hq('/users/' + id + '/restrict-items', 'POST', { items: items }).then(done('Restrictions applied')).catch(fail); });
+    else if (act === 'u-rlift') hq('/users/' + id + '/restrict-lift', 'POST', { key: el.getAttribute('data-key') }).then(done('Lifted')).catch(fail);
+    else if (act === 'u-warn') form('Policy violation', 'Sends a warning notification and adds a strike. 3 strikes in 30 days = 7 day suspension, 5 = 30 days.', [{ name: 'policy', label: 'Policy', type: 'select', options: [['hate speech', 'Hate speech'], ['harassment', 'Harassment'], ['inappropriate content', 'Inappropriate content'], ['spam', 'Spam'], ['impersonation', 'Impersonation'], ['other', 'Other']], value: 'inappropriate content' }, { name: 'text', label: 'Message the user sees', type: 'textarea', ph: 'Your content broke Connecto rules...' }], 'Send warning', function (v) { hq('/users/' + id + '/warn', 'POST', v).then(function (r) { toast('Warning sent. Strikes: ' + r.strikes + (r.auto ? ' (' + r.auto + ')' : '')); closeSheet(); render(); }).catch(fail); });
+    else if (act === 'u-hold') form('Lock this account until verified', 'Their app shows a locked screen. They must enter a code (email or in-app notification), then set a new password. Nothing else works until then.', [{ name: 'reason', label: 'Reason shown on their screen', value: 'We detected unusual activity on your account.' }, { name: 'out', label: 'Also sign them out of every device first?', type: 'select', options: [['', 'No, keep them signed in'], ['1', 'Yes, sign out everywhere']], value: '' }], 'Lock account', function (v) { hq('/users/' + id + '/hold', 'POST', { reason: v.reason, forceLogout: !!v.out }).then(done('Account locked')).catch(fail); }, true);
+    else if (act === 'u-holdlift') hq('/users/' + id + '/hold-lift', 'POST', {}).then(done('Unlocked')).catch(fail);
+    else if (act === 'u-ceo') hq('/users/' + id + '/ceo', 'POST', { on: el.getAttribute('data-on') === '1' }).then(done('Saved')).catch(fail);
+    else if (act === 'u-bandev') confirmBox('Ban all devices of this user?', 'Those phones can no longer use Connecto at all, even with another account.', 'Ban devices', function () { hq('/users/' + id + '/ban-device', 'POST', {}).then(function (r) { toast('Banned ' + r.banned + ' device(s)'); closeSheet(); }).catch(fail); }, true);
     else if (act === 'u-lift') confirmBox('Lift block, suspension and restrictions?', 'The user can use the app again.', 'Lift all', function () { hq('/users/' + id + '/lift', 'POST', { kind: 'all' }).then(done('Lifted')).catch(fail); });
     else if (act === 'u-logout') confirmBox('Log this user out?', 'All their devices are signed out right away.', 'Log out', function () { hq('/users/' + id + '/force-logout', 'POST', {}).then(done('User logged out')).catch(fail); });
     else if (act === 'u-logout2') confirmBox('Log out and forget devices?', 'They are signed out everywhere and every trusted device is removed, so they must approve new logins again.', 'Do it', function () { hq('/users/' + id + '/force-logout', 'POST', { forgetDevices: true }).then(done('Done')).catch(fail); }, true);
     else if (act === 'u-verify') { var on = el.getAttribute('data-on') === '1'; hq('/users/' + id + '/verify', 'POST', { on: on }).then(done(on ? 'Verified' : 'Verification removed')).catch(fail); }
     else if (act === 'u-2fa') confirmBox('Reset two-factor authentication?', 'Their authenticator is removed so they can log in with just a password. Use this only after you are sure it is the real owner.', 'Reset 2FA', function () { hq('/users/' + id + '/reset-2fa', 'POST', {}).then(done('2FA reset')).catch(fail); }, true);
-    else if (act === 'u-reset') confirmBox('Send a password reset email?', 'The normal reset code email goes to the address on the account.', 'Send', function () { hq('/users/' + id + '/send-reset-email', 'POST', {}).then(done('Reset email requested')).catch(fail); });
+    else if (act === 'u-reset') confirmBox('Force a password reset?', 'Their app locks. They must enter a code (resend available) and choose a new password before anything works. Use this when you fear the account was taken over.', 'Lock and require reset', function () { hq('/users/' + id + '/hold', 'POST', { reason: 'Reset your password to protect your account.' }).then(done('App locked, reset required')).catch(fail); }, true);
     else if (act === 'u-email') form('Change email', 'Replaces the email on the account. Be sure the person asked for this.', [{ name: 'email', label: 'New email', type: 'email' }], 'Change', function (v) { hq('/users/' + id + '/change-email', 'POST', v).then(done('Email changed')).catch(fail); }, true);
     else if (act === 'u-notify') form('System message to this user', 'Shows in their notifications as Connecto System Notification and sends a push.', [{ name: 'title', label: 'Title', value: 'Connecto System Notification' }, { name: 'body', label: 'Message', type: 'textarea' }], 'Send', function (v) { hq('/users/' + id + '/notify', 'POST', v).then(done('Sent')).catch(fail); });
     else if (act === 'u-delete') confirmBox('Delete this account?', 'The account is closed and the user is logged out. You can restore it later.', 'Delete', function () { hq('/users/' + id + '/account', 'POST', { action: 'delete' }).then(done('Account deleted')).catch(fail); }, true);
@@ -193,7 +208,7 @@
     return '<div class="row"><div class="name">' + esc(p.text || '(media post, no caption)') + '</div><div class="sub">@' + esc(p.username) + ' · ' + when(p.created_at) + ' · ' + n(p.likes) + ' likes · ' + n(p.comments) + ' comments · ' + n(p.views) + ' views</div><div>' + tags + '</div><div class="acts">' +
       (p.deleted_at ? '<button class="btn p s" data-act="p-restore" ' + a + '>Restore</button>' :
         '<button class="btn p s" data-act="p-boost" ' + a + '>Boost</button><button class="btn s" data-act="p-limit" ' + a + '>Limit reach</button>' + (p.admin_mode ? '<button class="btn s" data-act="p-clear" ' + a + '>Clear flag</button>' : '') + '<button class="btn s" data-act="p-label" ' + a + '>Label</button><button class="btn d s" data-act="p-delete" ' + a + '>Delete</button>') +
-      '<button class="btn s" data-act="user" data-id="' + esc(p.author_id) + '">Author</button></div></div>';
+      '<button class="btn s" data-act="p-view" ' + a + '>View media</button><button class="btn s" data-act="p-violation" ' + a + '>Policy violation</button><button class="btn s" data-act="user" data-id="' + esc(p.author_id) + '">Author</button></div></div>';
   }
   function vPosts() {
     var st = S.posts;
@@ -213,6 +228,14 @@
     else if (act === 'p-clear') hq('/posts/' + id + '/clear-flag', 'POST', {}).then(done('Flag cleared')).catch(fail);
     else if (act === 'p-label') form('Warning label', 'Leave empty to remove the label. A labelled post is not boosted.', [{ name: 'text', label: 'Label text', ph: 'e.g. Sensitive content' }], 'Save', function (v) { hq('/posts/' + id + '/label', 'POST', v).then(done('Saved')).catch(fail); });
     else if (act === 'p-delete') form('Delete this post?', 'It disappears for everyone. You can restore it from the Deleted filter.', [{ name: 'reason', label: 'Reason (kept in the audit log)' }], 'Delete', function (v) { hq('/posts/' + id + '/delete', 'POST', v).then(done('Post deleted')).catch(fail); }, true);
+    else if (act === 'p-view') hq('/posts/' + id + '/media').then(function (j) {
+      var h = '<h3>@' + esc(j.post.username) + '</h3><div class="sub">' + esc(j.post.text || '(no caption)') + '</div>';
+      if (!j.media.length) h += '<div class="sub" style="margin-top:10px">No media on this post.</div>';
+      j.media.forEach(function (m) { h += '<div style="margin-top:10px">' + (!m.url ? '<div class="bad">Could not load this file</div>' : String(m.type).indexOf('video') === 0 ? '<video controls playsinline preload="metadata" style="width:100%;border-radius:12px;max-height:60vh" src="' + esc(m.url) + '"></video>' : '<img style="width:100%;border-radius:12px" src="' + esc(m.url) + '">') + '</div>'; });
+      h += '<div class="acts"><button class="btn d s" data-act="p-delete" data-id="' + esc(id) + '">Delete</button><button class="btn s" data-act="p-label" data-id="' + esc(id) + '">Add label</button><button class="btn s" data-act="p-violation" data-id="' + esc(id) + '">Policy violation</button><button class="btn" data-act="close">Close</button></div>';
+      openSheet(h);
+    }).catch(fail);
+    else if (act === 'p-violation') form('Policy violation', 'Warns the author, adds a strike and can label or remove the post.', [{ name: 'policy', label: 'Policy', type: 'select', options: [['inappropriate content', 'Inappropriate content'], ['hate speech', 'Hate speech'], ['harassment', 'Harassment'], ['nudity', 'Nudity'], ['violence', 'Violence'], ['spam', 'Spam'], ['other', 'Other']], value: 'inappropriate content' }, { name: 'label', label: 'Badge on the post (optional)', ph: 'e.g. Inappropriate content' }, { name: 'remove', label: 'Remove the post?', type: 'select', options: [['', 'No, keep it'], ['1', 'Yes, remove it']], value: '' }, { name: 'text', label: 'Message to the author (optional)', type: 'textarea' }], 'Send violation', function (v) { hq('/posts/' + id + '/violation', 'POST', { policy: v.policy, label: v.label, remove: !!v.remove, text: v.text }).then(function (r) { toast('Sent. Strikes: ' + r.strikes + (r.auto ? ' (' + r.auto + ')' : '')); closeSheet(); render(); }).catch(fail); });
     else if (act === 'p-restore') hq('/posts/' + id + '/restore', 'POST', {}).then(done('Restored')).catch(fail);
   }
 
@@ -248,10 +271,11 @@
 
   /* ---------------- safety ---------------- */
   function vSafety() {
-    Promise.all([ctl('/banned-words').catch(function () { return { words: [] }; }), hq('/moderation')]).then(function (r) {
+    Promise.all([hq('/banned-words').catch(function () { return { words: [] }; }), hq('/moderation')]).then(function (r) {
       var words = r[0].words || [], m = r[1];
-      var h = '<div class="box"><h3>Banned words (hate speech, abuse)</h3><div class="sub">Posts and comments containing these are blocked or flagged.</div><div class="bar" style="margin-top:8px"><input id="bw" placeholder="Add a word or phrase"><button class="btn p" data-act="addword">Add</button></div>' +
-        (words.length ? words.map(function (w) { return '<span class="tag r">' + esc(w.word) + ' <a href="#" data-act="delword" data-id="' + esc(w.id) + '" style="color:#ffb0b9;text-decoration:none">✕</a></span>'; }).join('') : '<div class="sub">No banned words yet.</div>') + '</div>';
+      var h = '<div class="box"><h3>Banned words (hate speech, abuse)</h3><div class="sub">These are refused when posting or commenting, and hidden (shown as *****) everywhere old text appears: feed, search, comments, profiles. Cheating works too: f*** matches the full word, and 1d10t, i.d.i.o.t are caught. Add several with commas.</div><div class="bar" style="margin-top:8px"><input id="bw" placeholder="Add words or phrases, separated by commas"><button class="btn p" data-act="addword">Add</button></div>' +
+        (words.length ? words.map(function (w) { return '<span class="tag r">' + esc(w) + ' <a href="#" data-act="delword2" data-w="' + esc(w) + '" style="color:#d9626f;text-decoration:none">x</a></span>'; }).join('') : '<div class="sub">No banned words yet.</div>') +
+        '<div class="lab">Try it</div><div class="bar"><input id="wt" placeholder="Type a sentence to test the filter"><button class="btn" data-act="wordtest">Test</button></div><div id="wr" class="sub"></div></div>';
       h += '<h2>Posts with warning labels</h2>' + (m.labelled.length ? m.labelled.map(function (p) { return '<div class="row"><div class="name">' + esc(p.text || '(media post)') + '</div><div class="sub">@' + esc(p.username) + ' · <span class="warn">' + esc(p.warning_label) + '</span></div><div class="acts"><button class="btn s" data-act="p-label" data-id="' + esc(p.id) + '">Change label</button></div></div>'; }).join('') : '<div class="row mut">None.</div>');
       h += '<h2>Automatic moderation events</h2>' + (m.events.length ? m.events.map(function (e) { return '<div class="row"><div class="sub">' + esc(JSON.stringify(e).slice(0, 300)) + '</div></div>'; }).join('') : '<div class="row mut">No events recorded.</div>');
       view(h);
@@ -280,8 +304,10 @@
       var maint = !!f.maintenance_mode;
       var h = '<div class="box" style="border-color:' + (maint ? '#7a2a35' : 'var(--line)') + '"><h3>Maintenance mode ' + (maint ? '<span class="tag r">ON - app is closed to users</span>' : '<span class="tag g">off</span>') + '</h3><div class="sub">When ON, every app request gets a maintenance message. You stay in this panel.</div>' +
         '<div class="lab">Message shown to users</div><textarea id="mm" rows="2">' + esc(j.maintenanceMessage || 'Connecto is being upgraded. Please check back soon.') + '</textarea><div class="acts"><button class="btn ' + (maint ? 'p' : 'd') + '" data-act="maint" data-on="' + (maint ? 0 : 1) + '">' + (maint ? 'Turn maintenance OFF' : 'Turn maintenance ON') + '</button></div></div>';
+      h += '<h2>Quick modes</h2><div class="box"><div class="acts" style="margin:0"><button class="btn p" data-act="preset" data-n="normal">Normal</button><button class="btn" data-act="preset" data-n="readonly">Read-only</button><button class="btn d" data-act="preset" data-n="lockdown">Lockdown</button></div><div class="sub" style="margin-top:8px">Read-only: people browse but cannot post, comment or chat. Lockdown: everything that creates content is off.</div></div>';
+      h += '<h2>Banner for every user</h2><div class="box"><input id="bn" placeholder="Short notice shown on top of the app (empty = none)"><div class="acts"><button class="btn p" data-act="banner">Show banner</button><button class="btn" data-act="banner-off">Remove banner</button></div></div>';
       h += '<h2>App switches</h2><div class="box">';
-      var known = { signup_enabled: ['New sign-ups', 'Off = nobody can create an account'], chat_enabled: ['Chat', 'Off = messages cannot be sent'], calls_enabled: ['Calls', 'Off = calls blocked'], feed_enabled: ['Feed', 'Off = feed does not load'], email_sending_enabled: ['Sending emails', 'Off = the server sends no email at all (codes, resets, alerts)'] };
+      var known = { login_enabled: ['Logging in', 'Off = nobody can log in'], read_only_mode: ['Read-only mode', 'On = browse only, no posting, comments or messages'], reels_enabled: ['Reels', 'Off = reels do not load'], search_enabled: ['Search', 'Off = search does not work'], posting_enabled: ['Posting', 'Off = nobody can create posts'], stories_enabled: ['Stories', 'Off = no new stories'], comments_enabled: ['Comments', 'Off = nobody can comment'], reactions_enabled: ['Reactions', 'Off = nobody can like or react'], follows_enabled: ['Following', 'Off = nobody can follow'], image_upload_enabled: ['Image uploads', ''], video_upload_enabled: ['Video uploads', ''], signup_enabled: ['New sign-ups', 'Off = nobody can create an account'], chat_enabled: ['Chat', 'Off = messages cannot be sent'], calls_enabled: ['Calls', 'Off = calls blocked'], feed_enabled: ['Feed', 'Off = feed does not load'], email_sending_enabled: ['Sending emails', 'Off = the server sends no email at all (codes, resets, alerts)'] };
       var used = {};
       Object.keys(known).forEach(function (k) { if (f[k] !== undefined) { used[k] = 1; h += tog(f[k], k, known[k][0], known[k][1]); } });
       j.flags.forEach(function (x) { if (!used[x.key] && x.key !== 'maintenance_mode') h += tog(f[x.key], x.key, x.key.replace(/_/g, ' '), x.description || ''); });
@@ -290,6 +316,77 @@
       view(h);
     }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
   }
+
+  /* ---------------- suspicious ---------------- */
+  function vSuspicious() {
+    hq('/suspicious?status=open').then(function (j) {
+      var LABEL = { mass_posting: 'Posting very fast', mass_commenting: 'Commenting very fast', mass_following: 'Following very fast', policy_violations: 'Hate-speech filter hit repeatedly', many_reports: 'Many reports', failed_2fa: 'Failed 2FA codes', unknown_device_declined: 'Owner said "it was not me" to a new device', new_country: 'Signed in from a new country', owner_denied_activity: 'Owner denied activity' };
+      var h = '<div class="acts" style="margin:0 0 12px"><button class="btn p" data-act="sus-scan">Scan now</button><span class="mut" style="align-self:center">The system scans every 5 minutes.</span></div>';
+      if (!j.items.length) h += '<div class="row mut">Nothing suspicious right now.</div>';
+      h += j.items.map(function (e) {
+        var d = {}; try { d = JSON.parse(e.details || '{}'); } catch (x) {}
+        var b = 'data-id="' + esc(e.id) + '"';
+        return '<div class="row"><div class="rowtop"><div><div class="name">' + esc(LABEL[e.kind] || e.kind) + ' <span class="tag ' + (e.severity === 'high' ? 'r' : 'y') + '">' + esc(e.severity) + '</span>' + (e.status === 'asked' ? '<span class="tag b">asked the user</span>' : '') + '</div><div class="sub">@' + esc(e.username || e.user_id) + ' · ' + when(e.created_at) + '</div><div class="sub">' + esc(Object.keys(d).map(function (k) { return k + ': ' + d[k]; }).join(' · ')) + '</div></div></div>' +
+          '<div class="acts"><button class="btn s" data-act="sus-act" data-a="ask" ' + b + '>Ask user: was this you?</button><button class="btn s" data-act="sus-act" data-a="email" ' + b + '>Verify by code</button><button class="btn s" data-act="sus-act" data-a="reset" ' + b + '>Force password reset</button><button class="btn s" data-act="sus-act" data-a="warn" ' + b + '>Warn</button><button class="btn d s" data-act="sus-act" data-a="suspend" ' + b + '>Suspend</button><button class="btn d s" data-act="sus-act" data-a="ban" ' + b + '>Ban</button><button class="btn s" data-act="sus-act" data-a="dismiss" ' + b + '>Dismiss</button><button class="btn s" data-act="user" data-id="' + esc(e.user_id) + '">Open user</button></div></div>';
+      }).join('');
+      view(h);
+    }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
+  }
+  /* ---------------- comments ---------------- */
+  function vComments() {
+    var q = S.cq || '';
+    hq('/comments?q=' + encodeURIComponent(q)).then(function (j) {
+      var h = '<div class="bar"><input id="cq" placeholder="Search comment text or @username" value="' + esc(q) + '"><button class="btn p" data-act="csearch">Search</button></div>';
+      if (!j.items.length) h += '<div class="row mut">No comments.</div>';
+      h += j.items.map(function (c) { return '<div class="row"><div class="name">' + esc(c.text) + '</div><div class="sub">@' + esc(c.username) + ' · ' + when(c.created_at) + '</div><div class="acts"><button class="btn d s" data-act="c-del" data-id="' + esc(c.id) + '">Delete comment</button><button class="btn s" data-act="user" data-id="' + esc(c.author_id) + '">Author</button></div></div>'; }).join('');
+      view(h);
+    }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
+  }
+  /* ---------------- locations ---------------- */
+  function vGeo() {
+    hq('/geo').then(function (j) {
+      var h = '<div class="sub" style="margin-bottom:10px">' + esc(j.note) + ' Tracked so far: ' + n(j.tracked) + ' people.</div><div class="two">' +
+        T('IP location (from the network)', [['Country', 'k'], ['People', 'c', 'n']], j.byIpCountry) + T('Typed location (on profile)', [['Country', 'k'], ['People', 'c', 'n']], j.byTypedCountry) + '</div>' +
+        '<h2>Typed location does not match IP location</h2>' + T('', [['User', 'username'], ['Typed', function (r) { return esc([r.typed_city, r.typed_state, r.typed_country].filter(Boolean).join(', ')); }, '', 1], ['IP', function (r) { return esc([r.ip_city, r.ip_region, r.ip_country].filter(Boolean).join(', ')); }, '', 1], ['Seen', function (r) { return when(r.at); }]], j.mismatches);
+      view(h);
+    }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
+  }
+  /* ---------------- live ---------------- */
+  function vLive() {
+    hq('/live').then(function (j) {
+      view('<div class="mut" style="margin-bottom:8px">Latest actions across the app. <button class="btn s" data-act="refresh">Refresh</button></div>' + j.items.map(function (e) { return '<div class="row" style="padding:8px 12px"><span class="name">' + esc(String(e.name).replace(/_/g, ' ')) + '</span> <span class="sub">@' + esc(e.username || 'guest') + (e.screen ? ' · ' + esc(e.screen) : '') + ' · ' + when(e.created_at) + (e.ok === 0 ? ' · <span class="bad">failed</span>' : '') + '</span></div>'; }).join(''));
+    }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
+  }
+  /* ---------------- credentials ---------------- */
+  var CFIELDS = { email: ['apiKey', 'senderEmail', 'senderName'], storage: ['keyId', 'applicationKey', 'bucket', 'endpoint', 'region'], push: ['projectId', 'clientEmail', 'privateKey'], database: ['url', 'authToken'] };
+  var CPROV = { email: ['brevo', 'smtp', 'mailgun', 'postmark', 'sendgrid'], storage: ['b2', 's3', 'r2', 'wasabi', 'imgbb', 'local'], push: ['fcm'], database: ['turso', 'postgres', 'mysql', 'sqlite'] };
+  function vCreds() {
+    Promise.all([ctl('/credentials'), hq('/env-status')]).then(function (rs) {
+      var list = rs[0].credentials || [], env = rs[1], h = '<div class="sub" style="margin-bottom:10px">Providers you can switch between. The main one is used first; if it fails, the next active one takes over. Secrets are stored encrypted and never shown again.</div>';
+      ['email', 'storage', 'push', 'database'].forEach(function (c) {
+        var g = env.groups.filter(function (x) { return x.category === c; })[0];
+        h += '<h2>' + c + '</h2><div class="box"><div class="sub">In the server environment (Render): ' + (g ? g.vars.map(function (v) { return '<span class="tag ' + (v.set ? 'g' : '') + '">' + esc(v.name) + (v.set ? ' ' + esc(v.preview) : ' not set') + '</span>'; }).join('') : '') + '</div><div class="acts"><button class="btn p s" data-act="cred-env" data-c="' + c + '">Add from environment</button><button class="btn s" data-act="cred-new" data-c="' + c + '">Add manually</button></div></div>';
+        var items = list.filter(function (x) { return x.category === c; });
+        h += items.map(function (x) {
+          var b = 'data-id="' + esc(x.id) + '"';
+          return '<div class="row"><div class="rowtop"><div><div class="name">' + esc(x.label) + ' <span class="tag b">' + esc(x.provider) + '</span>' + (x.is_primary ? '<span class="tag g">main</span>' : '') + (x.is_active ? '' : '<span class="tag r">off</span>') + (x.last_test_ok == null ? '' : x.last_test_ok ? '<span class="tag g">test ok</span>' : '<span class="tag r">test failed</span>') + '</div><div class="sub">priority ' + esc(x.priority) + ' · used ' + n(x.used_total) + ' times' + (x.last_error ? ' · ' + esc(x.last_error) : '') + (x.last_test_message ? ' · ' + esc(x.last_test_message) : '') + '</div></div></div><div class="acts"><button class="btn s" data-act="cred-test" ' + b + '>Test</button>' + (x.is_primary ? '' : '<button class="btn s" data-act="cred-primary" ' + b + '>Make main</button>') + (x.is_active ? '<button class="btn s" data-act="cred-off" ' + b + '>Switch off</button>' : '<button class="btn s" data-act="cred-on" ' + b + '>Switch on</button>') + '<button class="btn d s" data-act="cred-del" ' + b + '>Delete</button></div></div>';
+        }).join('');
+      });
+      h += '<h2>Other keys in the environment</h2><div class="box">' + env.other.map(function (v) { return '<span class="tag ' + (v.set ? 'g' : '') + '">' + esc(v.name) + (v.set ? ' ' + esc(v.preview) : ' not set') + '</span>'; }).join('') + '</div>';
+      view(h);
+    }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
+  }
+  function credForm(cat, pre) {
+    var f = [{ name: 'provider', label: 'Provider', type: 'select', options: CPROV[cat].map(function (p) { return [p, p]; }), value: pre.provider || CPROV[cat][0] }, { name: 'label', label: 'Name (so you recognise it)', value: pre.label || '' }];
+    CFIELDS[cat].forEach(function (k) { f.push({ name: 'f_' + k, label: k, value: (pre.credentials || {})[k] || '' }); });
+    f.push({ name: 'priority', label: 'Priority (1 = first)', type: 'number', value: '100' });
+    f.push({ name: 'primary', label: 'Make it the main one?', type: 'select', options: [['', 'No'], ['1', 'Yes']], value: '' });
+    form('Add ' + cat + ' credential', 'Test it after saving. Switch providers any time with Make main.', f, 'Save', function (v) {
+      var cr = {}; CFIELDS[cat].forEach(function (k) { if (v['f_' + k]) cr[k] = v['f_' + k]; });
+      ctl('/credentials', 'POST', { category: cat, provider: v.provider, label: v.label || (v.provider + ' ' + cat), credentials: cr, priority: Number(v.priority) || 100, is_primary: !!v.primary }).then(function () { toast('Saved'); closeSheet(); render(); }).catch(fail);
+    });
+  }
+  function credEnv(cat) { hq('/env-import', 'POST', { category: cat }).then(function (r) { if (!Object.keys(r.credentials).length) return toast('Nothing set in the environment for ' + cat); credForm(cat, { provider: r.provider, label: r.provider + ' (from environment)', credentials: r.credentials }); }).catch(fail); }
 
   /* ---------------- audit ---------------- */
   function vAudit() {
@@ -327,11 +424,27 @@
       var body = document.getElementById('bb').value.trim(); if (!body) return toast('Write a message first');
       return confirmBox('Send this message?', 'It goes to: ' + esc(aud) + '. This cannot be undone.', 'Send now', function () { hq('/broadcast', 'POST', { title: document.getElementById('bt').value, body: body, audience: aud }).then(function (j) { toast('Sending to ' + j.targeted + ' people'); closeSheet(); render(); }).catch(fail); });
     }
-    if (act === 'addword') { var w = document.getElementById('bw').value.trim(); if (!w) return; return ctl('/banned-words', 'POST', { word: w }).then(function () { toast('Added'); render(); }).catch(fail); }
     if (act === 'delword') return ctl('/banned-words/' + id, 'DELETE').then(function () { toast('Removed'); render(); }).catch(fail);
     if (act === 'org-new') return form('New organization', '', [{ name: 'name', label: 'Name' }, { name: 'category', label: 'Category' }, { name: 'description', label: 'Description', type: 'textarea' }], 'Create', function (v) { ctl('/organizations', 'POST', v).then(function () { toast('Created'); closeSheet(); render(); }).catch(fail); });
     if (act === 'org-invite') return form('Invite a member', '', [{ name: 'username', label: 'Username' }, { name: 'role', label: 'Role', type: 'select', options: [['contributor', 'Contributor'], ['editor', 'Editor'], ['admin', 'Admin']], value: 'contributor' }], 'Invite', function (v) { ctl('/organizations/' + id + '/invite', 'POST', v).then(function () { toast('Invited'); closeSheet(); }).catch(fail); });
     if (act === 'org-del') return confirmBox('Delete ' + el.getAttribute('data-name') + '?', 'This removes the organization.', 'Delete', function () { ctl('/organizations/' + id, 'DELETE').then(function () { toast('Deleted'); closeSheet(); render(); }).catch(fail); }, true);
+    if (act === 'preset') return confirmBox('Apply ' + el.getAttribute('data-n') + ' mode?', 'This changes many switches at once.', 'Apply', function () { hq('/preset/' + el.getAttribute('data-n'), 'POST', {}).then(function () { toast('Applied'); closeSheet(); render(); }).catch(fail); });
+    if (act === 'banner') return hq('/banner', 'POST', { text: document.getElementById('bn').value, duration: '24hours' }).then(function () { toast('Banner is live for 24 hours'); }).catch(fail);
+    if (act === 'banner-off') return hq('/banner', 'POST', { text: '' }).then(function () { toast('Banner removed'); }).catch(fail);
+    if (act === 'sus-act') return hq('/suspicious/' + id + '/action', 'POST', { action: el.getAttribute('data-a') }).then(function (r) { toast(r.note || 'Done'); render(); }).catch(fail);
+    if (act === 'sus-scan') return hq('/suspicious/scan', 'POST', {}).then(function () { toast('Scan finished'); render(); }).catch(fail);
+    if (act === 'c-del') return hq('/comments/' + id + '/delete', 'POST', {}).then(function () { toast('Comment deleted'); render(); }).catch(fail);
+    if (act === 'csearch') { S.cq = document.getElementById('cq').value; return render(); }
+    if (act === 'cred-env') return credEnv(el.getAttribute('data-c'));
+    if (act === 'cred-test') return ctl('/credentials/' + id + '/test', 'POST', {}).then(function (r) { toast((r.ok || (r.result && r.result.ok)) ? 'Works' : 'Failed: ' + ((r.result && r.result.message) || r.message || '')); render(); }).catch(fail);
+    if (act === 'cred-primary') return ctl('/credentials/' + id + '/set-primary', 'POST', {}).then(function () { toast('Now the main one'); render(); }).catch(fail);
+    if (act === 'cred-off') return ctl('/credentials/' + id + '/deactivate', 'POST', {}).then(function () { toast('Switched off'); render(); }).catch(fail);
+    if (act === 'cred-on') return ctl('/credentials/' + id + '/activate', 'POST', {}).then(function () { toast('Switched on'); render(); }).catch(fail);
+    if (act === 'cred-del') return confirmBox('Delete this credential?', '', 'Delete', function () { ctl('/credentials/' + id, 'DELETE').then(function () { toast('Deleted'); closeSheet(); render(); }).catch(fail); }, true);
+    if (act === 'cred-new') return credForm(el.getAttribute('data-c'), {});
+    if (act === 'addword') { var w2 = document.getElementById('bw').value.trim(); if (!w2) return; return hq('/banned-words', 'POST', { words: w2 }).then(function () { toast('Added'); render(); }).catch(fail); }
+    if (act === 'wordtest') return hq('/banned-words/test', 'POST', { text: document.getElementById('wt').value }).then(function (r) { document.getElementById('wr').innerHTML = r.blocked ? '<span class="bad">Blocked.</span> Others would see: ' + esc(r.masked) : '<span class="ok">Allowed.</span>'; }).catch(fail);
+    if (act === 'delword2') return hq('/banned-words/remove', 'POST', { word: el.getAttribute('data-w') }).then(function () { toast('Removed'); render(); }).catch(fail);
     if (act === 'flag') return hq('/switches/' + el.getAttribute('data-key'), 'POST', { value: el.getAttribute('data-val') }).then(function () { toast('Saved'); render(); }).catch(fail);
     if (act === 'maint') { var on = el.getAttribute('data-on') === '1'; return confirmBox(on ? 'Turn maintenance ON?' : 'Turn maintenance OFF?', on ? 'Every user is locked out of the app until you turn it off.' : 'The app opens for everyone again.', on ? 'Turn ON' : 'Turn OFF', function () { hq('/maintenance', 'POST', { on: on, message: document.getElementById('mm') ? document.getElementById('mm').value : undefined }).then(function () { toast(on ? 'Maintenance ON' : 'Maintenance OFF'); closeSheet(); render(); }).catch(fail); }, on); }
     if (act === 'minver') return hq('/min-version', 'POST', { version: Number(document.getElementById('mv').value) }).then(function () { toast('Saved'); }).catch(fail);
