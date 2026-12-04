@@ -218,7 +218,11 @@ async function tick() {
   for (const r of await safeRows("SELECT post_id, COUNT(*) c FROM reactions WHERE created_at >= datetime('now','-9 days') GROUP BY post_id", [])) likes[r.post_id] = Number(r.c);
   for (const r of await safeRows("SELECT post_id, COUNT(*) c FROM comments WHERE deleted_at IS NULL AND created_at >= datetime('now','-9 days') GROUP BY post_id", [])) comments[r.post_id] = Number(r.c);
   for (const r of await safeRows("SELECT post_id, COUNT(*) c FROM shares GROUP BY post_id", [])) shares[r.post_id] = Number(r.c);
-  for (const r of await safeRows("SELECT reported_post_id AS post_id, COUNT(*) c FROM reports WHERE reported_post_id IS NOT NULL GROUP BY reported_post_id", [])) reports[r.post_id] = Number(r.c);
+  /* [ADMIN-BOOST] reports table uses post_id; older shape used reported_post_id */
+  for (const r of await safeRows("SELECT post_id, COUNT(*) c FROM reports WHERE post_id IS NOT NULL GROUP BY post_id", [])) reports[r.post_id] = Number(r.c);
+  for (const r of await safeRows("SELECT reported_post_id AS post_id, COUNT(*) c FROM reports WHERE reported_post_id IS NOT NULL GROUP BY reported_post_id", [])) reports[r.post_id] = (reports[r.post_id] || 0) + Number(r.c);
+  const adminFlags = {};
+  for (const r of await safeRows("SELECT post_id, mode, stage, until FROM post_admin_flags", [])) adminFlags[r.post_id] = r;
   for (const r of await safeRows("SELECT post_id, COUNT(*) c FROM post_views GROUP BY post_id", [])) views[r.post_id] = Number(r.c);
 
   let moved = 0;
@@ -233,7 +237,15 @@ async function tick() {
     };
     const created = new Date(String(s.p_created).replace(" ", "T") + "Z").getTime();
     const ageHours = (Date.now() - created) / 3600000;
-    const out = evaluate(merged, { ageHours, warned: !!s.p_warn, deleted: !!s.p_deleted });
+    let out = evaluate(merged, { ageHours, warned: !!s.p_warn, deleted: !!s.p_deleted });
+    const af = adminFlags[s.post_id];
+    if (af && !s.p_deleted) {
+      if (af.mode === "boost" && (!af.until || new Date(af.until) > new Date())) {
+        out = { stage: Math.max(Number(s.stage || 0), Number(af.stage || 4)), state: Number(af.stage || 4) >= 4 ? "viral" : "boosted", reason: "boosted by Connecto admin", ...rates(merged) };
+      } else if (af.mode === "limit") {
+        out = { stage: Number(s.stage || 0), state: "limited", reason: "limited by Connecto admin", ...rates(merged) };
+      }
+    }
     if (out.stage !== Number(s.stage) || out.state !== s.state) moved++;
     await run(
       `UPDATE post_stats SET stage=$2, state=$3, reason=$4, likes=$5, comments=$6, shares=$7, reports=$8, views2=$9,

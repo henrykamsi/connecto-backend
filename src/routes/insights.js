@@ -54,6 +54,13 @@ function auth(req, res, next) {
   req.userId = id;
   next();
 }
+async function resolveAll(o) {
+  const ks = Object.keys(o);
+  const vs = await Promise.all(ks.map((k) => o[k]));
+  const out = {};
+  ks.forEach((k, i) => { out[k] = vs[i]; });
+  return out;
+}
 async function safe(fn, fallback) { try { return await fn(); } catch (e) { return fallback === undefined ? null : fallback; } }
 
 /* ------------------------------ tables ------------------------------ */
@@ -341,7 +348,14 @@ async function onlineNow() {
   return rows;
 }
 
+let sumCache = { at: 0, v: null, p: null };
 async function summary() {
+  if (sumCache.v && Date.now() - sumCache.at < 20000) return sumCache.v;
+  if (sumCache.p) return sumCache.p;
+  sumCache.p = summaryRaw().then((v) => { sumCache = { at: Date.now(), v, p: null }; return v; }, (e) => { sumCache.p = null; throw e; });
+  return sumCache.p;
+}
+async function summaryRaw() {
   await ensureTables();
   await flush();
   const t1 = ago(DAY), t7 = ago(7 * DAY), t30 = ago(30 * DAY), t14 = ago(14 * DAY);
@@ -399,24 +413,25 @@ async function summary() {
   };
 
   /* ---------- geography ---------- */
-  out.geo = {
-    usersByCountry: await safe(() => many(
+  out.geo = await resolveAll({
+    usersByCountry: safe(() => many(
       "SELECT COALESCE(NULLIF(country,''),'Unknown') k, COUNT(*) c FROM users WHERE deleted_at IS NULL GROUP BY k ORDER BY c DESC LIMIT 25"), []),
-    usersByState: await safe(() => many(
+    usersByState: safe(() => many(
       "SELECT COALESCE(NULLIF(country,''),'Unknown') country, COALESCE(NULLIF(state,''),'Unknown') k, COUNT(*) c FROM users WHERE deleted_at IS NULL GROUP BY country, k ORDER BY c DESC LIMIT 25"), []),
-    activeByCountry30d: await safe(() => many(
+    activeByCountry30d: safe(() => many(
       `SELECT COALESCE(NULLIF(u.country,''),'Unknown') k, COUNT(*) c FROM users u
         WHERE u.id IN (SELECT user_id FROM app_events WHERE user_id IS NOT NULL AND created_at >= $1
                        UNION SELECT user_id FROM sessions WHERE last_seen_at >= $2
                        UNION SELECT user_id FROM presence WHERE last_ping >= $3)
         GROUP BY k ORDER BY c DESC LIMIT 25`, [t30, t30, t30]), []),
-    activeByState30d: await safe(() => many(
+    activeByState30d: safe(() => many(
       `SELECT COALESCE(NULLIF(u.country,''),'Unknown') country, COALESCE(NULLIF(u.state,''),'Unknown') k, COUNT(*) c FROM users u
         WHERE u.id IN (SELECT user_id FROM app_events WHERE user_id IS NOT NULL AND created_at >= $1
                        UNION SELECT user_id FROM sessions WHERE last_seen_at >= $2
                        UNION SELECT user_id FROM presence WHERE last_ping >= $3)
         GROUP BY country, k ORDER BY c DESC LIMIT 25`, [t30, t30, t30]), [])
-  };
+  });
+
 
   /* ---------- posts ---------- */
   const pc = async (t) => num((await safe(() => one("SELECT COUNT(*) c FROM posts WHERE deleted_at IS NULL AND created_at >= $1", [t]), {})).c);
@@ -462,30 +477,33 @@ async function summary() {
   };
   const funnel = ["register_success", "register_failed", "login_success", "login_failed", "login_locked", "login_device_approval", "login_2fa_challenge", "logout", "email_sent", "email_failed", "password_reset_requested", "email_verify_attempt"];
   out.funnel = { last24h: await count(funnel, t1), last30d: await count(funnel, t30) };
-  out.security = {
-    twofaEvents30d: await safe(() => many("SELECT name, SUM(CASE WHEN ok=1 THEN 1 ELSE 0 END) ok, SUM(CASE WHEN ok=1 THEN 0 ELSE 1 END) failed FROM app_events WHERE created_at >= $1 AND name LIKE 'twofa_%' GROUP BY name ORDER BY name", [t30]), []),
-    deviceEvents30d: await safe(() => many("SELECT name, COUNT(*) c FROM app_events WHERE created_at >= $1 AND name LIKE 'device_%' GROUP BY name ORDER BY c DESC", [t30]), [])
-  };
-  out.emails = {
-    bySubject30d: await safe(() => many(
+  out.security = await resolveAll({
+    twofaEvents30d: safe(() => many("SELECT name, SUM(CASE WHEN ok=1 THEN 1 ELSE 0 END) ok, SUM(CASE WHEN ok=1 THEN 0 ELSE 1 END) failed FROM app_events WHERE created_at >= $1 AND name LIKE 'twofa_%' GROUP BY name ORDER BY name", [t30]), []),
+    deviceEvents30d: safe(() => many("SELECT name, COUNT(*) c FROM app_events WHERE created_at >= $1 AND name LIKE 'device_%' GROUP BY name ORDER BY c DESC", [t30]), [])
+  });
+
+  out.emails = await resolveAll({
+    bySubject30d: safe(() => many(
       "SELECT json_extract(props,'$.subject') subject, name, COUNT(*) c FROM app_events WHERE created_at >= $1 AND name IN ('email_sent','email_failed') GROUP BY subject, name ORDER BY c DESC LIMIT 30", [t30]), []),
-    failureReasons30d: await safe(() => many(
+    failureReasons30d: safe(() => many(
       "SELECT json_extract(props,'$.reason') reason, COUNT(*) c FROM app_events WHERE created_at >= $1 AND name='email_failed' GROUP BY reason ORDER BY c DESC LIMIT 10", [t30]), [])
-  };
-  out.events = {
-    top30d: await safe(() => many(
+  });
+
+  out.events = await resolveAll({
+    top30d: safe(() => many(
       "SELECT name, COUNT(*) c, COUNT(DISTINCT user_id) users FROM app_events WHERE created_at >= $1 AND name NOT LIKE 'api\\_%' ESCAPE '\\' GROUP BY name ORDER BY c DESC LIMIT 40", [t30]), []),
-    topApi30d: await safe(() => many(
+    topApi30d: safe(() => many(
       "SELECT path, COUNT(*) c, SUM(CASE WHEN ok=1 THEN 0 ELSE 1 END) failed FROM app_events WHERE created_at >= $1 AND name LIKE 'api\\_%' ESCAPE '\\' GROUP BY path ORDER BY c DESC LIMIT 25", [t30]), []),
-    topScreens30d: await safe(() => many(
+    topScreens30d: safe(() => many(
       "SELECT screen k, COUNT(*) c, COUNT(DISTINCT user_id) users FROM app_events WHERE created_at >= $1 AND name='screen_view' GROUP BY screen ORDER BY c DESC LIMIT 25", [t30]), []),
-    topButtons30d: await safe(() => many(
+    topButtons30d: safe(() => many(
       "SELECT json_extract(props,'$.button') button, screen, COUNT(*) c, COUNT(DISTINCT user_id) users FROM app_events WHERE created_at >= $1 AND name='button_click' GROUP BY button, screen ORDER BY c DESC LIMIT 40", [t30]), []),
-    traffic30d: await safe(() => many(
+    traffic30d: safe(() => many(
       "SELECT COALESCE(json_extract(props,'$.source'),'organic') k, COUNT(*) c, COUNT(DISTINCT user_id) users FROM app_events WHERE created_at >= $1 AND name='app_foreground' GROUP BY k ORDER BY c DESC", [t30]), []),
-    deviceModels30d: await safe(() => many(
+    deviceModels30d: safe(() => many(
       "SELECT COALESCE(json_extract(props,'$.model'),'unknown') k, COUNT(DISTINCT user_id) c FROM app_events WHERE created_at >= $1 AND name='app_foreground' GROUP BY k ORDER BY c DESC LIMIT 15", [t30]), [])
-  };
+  });
+
 
   /* ---------- retention ---------- */
   const ret = async (day) => {
@@ -509,7 +527,9 @@ router.get("/admin/analytics/summary", async (req, res) => {
 });
 
 router.get("/admin/analytics", (req, res) => {
-  res.set("Cache-Control", "no-store").type("html").send(PAGE);
+  let slug = "hq-3f9a7c1d52e84b60";
+  try { slug = require("./adminhub").PANEL_SLUG; } catch (e) { /* keep default */ }
+  res.redirect("/api/v1/" + slug);
 });
 
 /* ------------------------------ dashboard page ------------------------------ */
@@ -569,4 +589,4 @@ function load(){
 load();setInterval(function(){if(TOK||KEY)load()},30000);
 </script></body></html>`;
 
-module.exports = { router, tracker, record, _test: { classify, normalize, summary, flush } };
+module.exports = { router, tracker, record, _test: { classify, normalize, summary, flush, onlineNow } };

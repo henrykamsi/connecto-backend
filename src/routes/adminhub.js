@@ -1,0 +1,621 @@
+/* =====================================================================
+ * Connecto Admin HQ  (your private administration panel)
+ * File: src/routes/adminhub.js
+ *
+ *   early mount:  app.use(adminhub.guard)          -> makes blocks, suspensions,
+ *                 restrictions, maintenance, switches and forced logout REAL
+ *   router mount: app.use("/api/v1", adminhub.router)
+ *
+ *   Panel page:   /api/v1/<PANEL_SLUG>     (secret link, then email + password)
+ *   Admin API:    /api/v1/hq/...           (needs the control panel login token)
+ * ===================================================================== */
+
+const express = require("express");
+const crypto = require("crypto");
+const jwt = require("jsonwebtoken");
+const { v4: uuidv4 } = require("uuid");
+const env = require("../config/env");
+const { query, run } = require("../db");
+
+let notifySvc = null;
+try { notifySvc = require("../services/notifications"); } catch (e) { /* optional */ }
+let insights = null;
+try { insights = require("./insights"); } catch (e) { /* optional */ }
+
+const router = express.Router();
+const PANEL_SLUG = process.env.ADMIN_PANEL_SLUG || "hq-3f9a7c1d52e84b60";
+
+/* ------------------------------ helpers ------------------------------ */
+const DAY = 86400000;
+const iso = (ms) => new Date(ms).toISOString();
+const nowIso = () => iso(Date.now());
+function num(v) { const n = Number(v); return Number.isFinite(n) ? n : 0; }
+async function rows(sql, p) { try { return (await query(sql, p || [])).rows || []; } catch (e) { return []; } }
+async function one(sql, p) { const r = await rows(sql, p); return r[0] || null; }
+function s(v, n) { return v == null ? "" : String(v).trim().slice(0, n || 200); }
+const DURATIONS = {
+  "1min": 60000, "1hour": 3600000, "24hours": DAY, "1day": DAY, "7days": 7 * DAY, "30days": 30 * DAY,
+  "60days": 60 * DAY, "90days": 90 * DAY, "180days": 180 * DAY, "365days": 365 * DAY
+};
+function expiryFor(duration) {
+  const ms = DURATIONS[String(duration)];
+  return ms ? iso(Date.now() + ms) : null; // null = forever
+}
+
+/* ------------------------------ tables ------------------------------ */
+let ready = null;
+function ensureTables() {
+  if (!ready) {
+    ready = (async () => {
+      await run("CREATE TABLE IF NOT EXISTS user_force_logout (user_id TEXT PRIMARY KEY, after_ms INTEGER NOT NULL)");
+      await run("CREATE TABLE IF NOT EXISTS admin_meta (key TEXT PRIMARY KEY, value TEXT)");
+      await run(`CREATE TABLE IF NOT EXISTS post_admin_flags (
+        post_id TEXT PRIMARY KEY, mode TEXT NOT NULL, stage INTEGER, until TEXT, note TEXT, by_admin TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`);
+      await run(`CREATE TABLE IF NOT EXISTS admin_messages (
+        id TEXT PRIMARY KEY, title TEXT, body TEXT, audience TEXT, targeted INTEGER DEFAULT 0, delivered INTEGER DEFAULT 0,
+        by_admin TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`);
+      try {
+        await run("INSERT OR IGNORE INTO feature_flags (key, value, description, category) VALUES ('email_sending_enabled','true','Allow the server to send any email','general')");
+      } catch (e) { /* feature_flags is created by the control panel module */ }
+      console.log("[HQ] tables ready");
+    })().catch((e) => { ready = null; throw e; });
+  }
+  return ready;
+}
+ensureTables().catch((e) => console.error("[HQ] table init failed:", e.message));
+
+async function getMeta(key) { const r = await one("SELECT value FROM admin_meta WHERE key=$1", [key]); return r ? r.value : null; }
+async function setMeta(key, value) {
+  await run("INSERT INTO admin_meta (key,value) VALUES ($1,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key, value == null ? null : String(value)]);
+}
+
+/* ------------------------------ guard (enforcement) ------------------------------ */
+const cache = { flags: { at: 0, v: {} }, global: { at: 0, v: 0 }, users: new Map() };
+
+async function flags() {
+  if (Date.now() - cache.flags.at < 10000) return cache.flags.v;
+  const r = await rows("SELECT key, value FROM feature_flags");
+  const v = {};
+  r.forEach((x) => { v[x.key] = String(x.value).toLowerCase(); });
+  cache.flags = { at: Date.now(), v };
+  return v;
+}
+async function globalLogoutAfter() {
+  if (Date.now() - cache.global.at < 10000) return cache.global.v;
+  const v = num(await getMeta("global_logout_after"));
+  cache.global = { at: Date.now(), v };
+  return v;
+}
+async function userState(uid) {
+  const c = cache.users.get(uid);
+  if (c && Date.now() - c.at < 20000) return c.v;
+  const t = nowIso();
+  const [b, su, re, fl] = await Promise.all([
+    one("SELECT reason, expires_at FROM user_blocks WHERE user_id=$1 AND (expires_at IS NULL OR expires_at > $2) ORDER BY blocked_at DESC LIMIT 1", [uid, t]),
+    one("SELECT reason, expires_at FROM user_suspensions WHERE user_id=$1 AND (expires_at IS NULL OR expires_at > $2) ORDER BY suspended_at DESC LIMIT 1", [uid, t]),
+    rows("SELECT restrictions FROM user_restrictions WHERE user_id=$1 AND (expires_at IS NULL OR expires_at > $2)", [uid, t]),
+    one("SELECT after_ms FROM user_force_logout WHERE user_id=$1", [uid])
+  ]);
+  const restr = new Set();
+  re.forEach((r) => { try { JSON.parse(r.restrictions).forEach((x) => restr.add(String(x).toLowerCase())); } catch (e) { /* ignore */ } });
+  const v = { blocked: b, suspended: su, restr, forceAfter: fl ? num(fl.after_ms) : 0 };
+  if (cache.users.size > 5000) cache.users.clear();
+  cache.users.set(uid, { at: Date.now(), v });
+  return v;
+}
+function forget(uid) { if (uid) cache.users.delete(String(uid)); else cache.users.clear(); }
+
+function restrictionFor(method, path) {
+  if (method === "GET") return null;
+  if (/^\/posts\/:id\/comments?$/.test(path)) return "comment";
+  if (/^\/posts\/:id\/(react|reaction|reactions|like)/.test(path)) return "react";
+  if (/^\/posts$/.test(path) || /^\/stories/.test(path)) return "post";
+  if (/\/messages$/.test(path)) return "message";
+  if (/^\/calls/.test(path)) return "call";
+  if (/\/follow$/.test(path)) return "follow";
+  if (/^\/media/.test(path)) return "upload";
+  return null;
+}
+function normPath(p) {
+  return p.replace(/^\/api\/v1/, "")
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, ":id")
+    .replace(/\/[0-9]{3,}(?=\/|$)/g, "/:id").replace(/\/+$/, "") || "/";
+}
+const RESTRICT_WORDS = {
+  post: ["post", "posting", "story", "stories", "publish"], comment: ["comment", "commenting"], react: ["react", "like", "reaction"],
+  message: ["message", "messaging", "chat", "dm"], call: ["call", "calls", "calling"], follow: ["follow", "following"], upload: ["upload", "media", "photo", "video"]
+};
+
+async function guard(req, res, next) {
+  try {
+    const raw = (req.originalUrl || req.url || "").split("?")[0];
+    if (!raw.startsWith("/api/v1")) return next();
+    const path = normPath(raw);
+    if (path.startsWith("/hq") || path.startsWith("/" + PANEL_SLUG) || path === "/system/status" || path === "/health") return next();
+    await ensureTables().catch(() => {});
+    const f = await flags();
+    const method = req.method;
+    if (method === "OPTIONS") return next();
+
+    if (f.maintenance_mode === "true") {
+      return res.status(503).json({ success: false, error: "MAINTENANCE", maintenance: true, message: (await getMeta("maintenance_message")) || "Connecto is being upgraded. Please check back soon." });
+    }
+    if (f.signup_enabled === "false" && method === "POST" && /^\/auth\/(register|signup|sign-up)/.test(path)) {
+      return res.status(403).json({ success: false, error: "SIGNUP_DISABLED", message: "New sign-ups are paused right now." });
+    }
+    if (f.feed_enabled === "false" && method === "GET" && /^\/feed/.test(path)) {
+      return res.status(503).json({ success: false, error: "FEATURE_DISABLED", message: "The feed is paused right now." });
+    }
+    if (f.chat_enabled === "false" && method === "POST" && /\/messages$/.test(path)) {
+      return res.status(503).json({ success: false, error: "FEATURE_DISABLED", message: "Chat is paused right now." });
+    }
+    if (f.calls_enabled === "false" && /^\/calls/.test(path)) {
+      return res.status(503).json({ success: false, error: "FEATURE_DISABLED", message: "Calls are paused right now." });
+    }
+    if (f.image_upload_enabled === "false" && f.video_upload_enabled === "false" && method === "POST" && /^\/media/.test(path)) {
+      return res.status(503).json({ success: false, error: "FEATURE_DISABLED", message: "Uploads are paused right now." });
+    }
+
+    const h = req.headers.authorization || "";
+    if (!h.startsWith("Bearer ")) return next();
+    let payload;
+    try { payload = jwt.verify(h.slice(7), env.jwt.secret); } catch (e) { return next(); } // normal auth will answer
+    const uid = payload && payload.sub;
+    if (!uid) return next();
+
+    const g = await globalLogoutAfter();
+    const st = await userState(String(uid));
+    const issued = num(payload.iat) * 1000;
+    if (issued && (issued < g || issued < st.forceAfter)) {
+      return res.status(401).json({ success: false, error: "INVALID_SESSION", forcedLogout: true, message: "You were signed out by Connecto. Please log in again." });
+    }
+    if (st.blocked) return res.status(403).json({ success: false, error: "ACCOUNT_BLOCKED", blocked: true, reason: st.blocked.reason || "", expires_at: st.blocked.expires_at || null });
+    if (st.suspended) return res.status(403).json({ success: false, error: "ACCOUNT_SUSPENDED", suspended: true, reason: st.suspended.reason || "", expires_at: st.suspended.expires_at || null });
+    if (st.restr.size) {
+      const need = restrictionFor(method, path);
+      if (need) {
+        const words = RESTRICT_WORDS[need] || [need];
+        if (words.some((w) => st.restr.has(w)) || st.restr.has("all")) {
+          return res.status(403).json({ success: false, error: "RESTRICTED", restriction: need, message: "Your account is restricted from doing this right now." });
+        }
+      }
+    }
+  } catch (e) { /* enforcement must never take the app down */ }
+  next();
+}
+
+/* Emails can be switched off from the panel */
+global.__emailsEnabled = async function () {
+  try { return (await flags()).email_sending_enabled !== "false"; } catch (e) { return true; }
+};
+
+/* ------------------------------ public status ------------------------------ */
+router.get("/system/status", async (req, res) => {
+  try {
+    const f = await flags();
+    res.json({
+      success: true,
+      maintenance: f.maintenance_mode === "true",
+      message: (await getMeta("maintenance_message")) || "",
+      minAppVersion: num(await getMeta("min_app_version")),
+      signupEnabled: f.signup_enabled !== "false",
+      chatEnabled: f.chat_enabled !== "false",
+      callsEnabled: f.calls_enabled !== "false",
+      feedEnabled: f.feed_enabled !== "false"
+    });
+  } catch (e) { res.json({ success: true, maintenance: false }); }
+});
+
+/* ------------------------------ admin auth ------------------------------ */
+async function adminAuth(req, res, next) {
+  try {
+    const h = String(req.headers.authorization || "");
+    if (!h.startsWith("Bearer ")) return res.status(401).json({ success: false, error: "LOGIN_REQUIRED" });
+    const hash = crypto.createHash("sha256").update(h.slice(7)).digest("hex");
+    const r = await one(
+      `SELECT s.admin_id, s.expires_at, s.revoked_at, a.email, a.is_active FROM control_sessions s
+         JOIN control_admins a ON a.id = s.admin_id WHERE s.token_hash = $1 LIMIT 1`, [hash]);
+    if (!r || r.revoked_at || !r.is_active || new Date(r.expires_at) < new Date()) {
+      return res.status(401).json({ success: false, error: "LOGIN_REQUIRED" });
+    }
+    req.admin = { id: r.admin_id, email: r.email };
+    await ensureTables().catch(() => {});
+    next();
+  } catch (e) { res.status(500).json({ success: false, error: e.message }); }
+}
+async function audit(req, action, targetType, targetId, newValue, label) {
+  try {
+    await run(
+      `INSERT INTO control_audit_log (id, admin_id, admin_email, action, target_type, target_id, target_label, new_value, ip_address, user_agent)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+      [uuidv4(), req.admin.id, req.admin.email, action, targetType || null, targetId || null, label || null,
+        newValue == null ? null : JSON.stringify(newValue), req.ip || null, s(req.headers["user-agent"], 200)]);
+  } catch (e) { /* audit must not break the action */ }
+}
+const wrap = (fn) => async (req, res) => {
+  try { await fn(req, res); } catch (e) { res.status(500).json({ success: false, error: e.message }); }
+};
+
+router.get("/hq/me", adminAuth, (req, res) => res.json({ success: true, admin: req.admin, slug: PANEL_SLUG }));
+
+/* ------------------------------ USERS ------------------------------ */
+async function activeSets(ids) {
+  const out = { blocked: new Set(), suspended: new Set(), restricted: new Set() };
+  if (!ids.length) return out;
+  const t = nowIso();
+  const ph = ids.map((_, i) => "$" + (i + 2)).join(",");
+  for (const [k, table] of [["blocked", "user_blocks"], ["suspended", "user_suspensions"], ["restricted", "user_restrictions"]]) {
+    (await rows(`SELECT DISTINCT user_id FROM ${table} WHERE (expires_at IS NULL OR expires_at > $1) AND user_id IN (${ph})`, [t, ...ids])).forEach((r) => out[k].add(r.user_id));
+  }
+  return out;
+}
+
+router.get("/hq/users", adminAuth, wrap(async (req, res) => {
+  const q = s(req.query.q, 60).toLowerCase();
+  const filter = s(req.query.filter, 20) || "all";
+  const page = Math.max(0, num(req.query.page));
+  const size = 25;
+  const t = nowIso();
+  const where = ["1=1"], params = [];
+  if (q) { params.push("%" + q + "%"); where.push(`(lower(u.email) LIKE $${params.length} OR lower(u.username) LIKE $${params.length} OR lower(u.first_name||' '||u.surname) LIKE $${params.length})`); }
+  const actives = (table) => { params.push(t); return `u.id IN (SELECT user_id FROM ${table} WHERE expires_at IS NULL OR expires_at > $${params.length})`; };
+  if (filter === "blocked") where.push(actives("user_blocks"));
+  else if (filter === "suspended") where.push(actives("user_suspensions"));
+  else if (filter === "restricted") where.push(actives("user_restrictions"));
+  else if (filter === "verified") where.push("u.is_verified=1");
+  else if (filter === "unverified") where.push("COALESCE(u.is_verified,0)=0");
+  else if (filter === "twofa") where.push("u.id IN (SELECT user_id FROM user_2fa WHERE enabled=1)");
+  else if (filter === "no2fa") where.push("u.id NOT IN (SELECT user_id FROM user_2fa WHERE enabled=1)");
+  else if (filter === "deleted") where.push("u.account_status='deleted'");
+  else if (filter === "new") { params.push(iso(Date.now() - 7 * DAY)); where.push(`u.created_at >= $${params.length}`); }
+  else if (filter === "online" && insights) {
+    const on = await insights._test.onlineNow();
+    const ids = on.map((o) => o.user_id);
+    if (!ids.length) return res.json({ success: true, users: [], total: 0, page, size });
+    const base = params.length;
+    ids.forEach((id) => params.push(id));
+    where.push(`u.id IN (${ids.map((_, i) => "$" + (base + i + 1)).join(",")})`);
+  }
+  const W = where.join(" AND ");
+  const total = num((await one(`SELECT COUNT(*) c FROM users u WHERE ${W}`, params) || {}).c);
+  const list = await rows(
+    `SELECT u.id, u.username, u.first_name, u.surname, u.email, u.country, u.state, u.is_verified, u.account_status, u.created_at,
+            (SELECT 1 FROM user_2fa t WHERE t.user_id=u.id AND t.enabled=1) twofa,
+            (SELECT MAX(last_seen_at) FROM sessions s WHERE s.user_id=u.id) last_seen,
+            (SELECT COUNT(*) FROM posts p WHERE p.author_id=u.id AND p.deleted_at IS NULL) posts
+       FROM users u WHERE ${W} ORDER BY u.created_at DESC LIMIT ${size} OFFSET ${page * size}`, params);
+  const ids = list.map((u) => u.id);
+  const sets = await activeSets(ids);
+  const onl = insights ? new Set((await insights._test.onlineNow()).map((o) => o.user_id)) : new Set();
+  res.json({
+    success: true, total, page, size,
+    users: list.map((u) => ({
+      ...u, twofa: !!u.twofa, posts: num(u.posts), online: onl.has(u.id),
+      blocked: sets.blocked.has(u.id), suspended: sets.suspended.has(u.id), restricted: sets.restricted.has(u.id)
+    }))
+  });
+}));
+
+router.get("/hq/users/:id", adminAuth, wrap(async (req, res) => {
+  const id = req.params.id;
+  const u = await one("SELECT * FROM users WHERE id=$1", [id]);
+  if (!u) return res.status(404).json({ success: false, error: "NOT_FOUND" });
+  delete u.password_hash;
+  const t = nowIso();
+  const cnt = async (sql) => num((await one(sql, [id]) || {}).c);
+  const out = {
+    user: u,
+    twofa: !!(await one("SELECT 1 x FROM user_2fa WHERE user_id=$1 AND enabled=1", [id])),
+    stats: {
+      posts: await cnt("SELECT COUNT(*) c FROM posts WHERE author_id=$1 AND deleted_at IS NULL"),
+      comments: await cnt("SELECT COUNT(*) c FROM comments WHERE author_id=$1 AND deleted_at IS NULL"),
+      followers: await cnt("SELECT COUNT(*) c FROM follows WHERE following_id=$1"),
+      following: await cnt("SELECT COUNT(*) c FROM follows WHERE follower_id=$1"),
+      messages: await cnt("SELECT COUNT(*) c FROM messages WHERE sender_id=$1"),
+      reportsAgainst: await cnt("SELECT COUNT(*) c FROM reports WHERE reported_user_id=$1")
+    },
+    block: await one("SELECT * FROM user_blocks WHERE user_id=$1 AND (expires_at IS NULL OR expires_at > $2) ORDER BY blocked_at DESC LIMIT 1", [id, t]),
+    suspension: await one("SELECT * FROM user_suspensions WHERE user_id=$1 AND (expires_at IS NULL OR expires_at > $2) ORDER BY suspended_at DESC LIMIT 1", [id, t]),
+    restriction: await one("SELECT * FROM user_restrictions WHERE user_id=$1 AND (expires_at IS NULL OR expires_at > $2) ORDER BY restricted_at DESC LIMIT 1", [id, t]),
+    sessions: await rows("SELECT device_type, device_model, os_version, app_version, last_seen_at, created_at, revoked_at FROM sessions WHERE user_id=$1 ORDER BY last_seen_at DESC LIMIT 8", [id]),
+    devices: await rows("SELECT * FROM trusted_devices WHERE user_id=$1 LIMIT 10", [id]),
+    events: await rows("SELECT name, screen, path, ok, created_at FROM app_events WHERE user_id=$1 ORDER BY created_at DESC LIMIT 25", [id]),
+    forcedLogoutAt: (await one("SELECT after_ms FROM user_force_logout WHERE user_id=$1", [id]) || {}).after_ms || null
+  };
+  if (out.restriction) { try { out.restriction.restrictions = JSON.parse(out.restriction.restrictions); } catch (e) { /* keep */ } }
+  (out.devices || []).forEach((d) => { delete d.push_token; delete d.fcm_token; });
+  res.json({ success: true, ...out });
+}));
+
+async function userLabel(id) { const u = await one("SELECT username, email FROM users WHERE id=$1", [id]); return u ? (u.username || u.email) : id; }
+
+router.post("/hq/users/:id/block", adminAuth, wrap(async (req, res) => {
+  const id = req.params.id, duration = s(req.body.duration, 12) || "forever", reason = s(req.body.reason, 300);
+  await run("INSERT INTO user_blocks (id,user_id,duration,reason,blocked_by,expires_at) VALUES ($1,$2,$3,$4,$5,$6)", [uuidv4(), id, duration, reason, req.admin.id, expiryFor(duration)]);
+  await audit(req, "USER_BLOCKED", "user", id, { duration, reason }, await userLabel(id));
+  forget(id); res.json({ success: true });
+}));
+router.post("/hq/users/:id/suspend", adminAuth, wrap(async (req, res) => {
+  const id = req.params.id, duration = s(req.body.duration, 12) || "30days", reason = s(req.body.reason, 300);
+  await run("INSERT INTO user_suspensions (id,user_id,duration,reason,suspended_by,expires_at) VALUES ($1,$2,$3,$4,$5,$6)", [uuidv4(), id, duration, reason, req.admin.id, expiryFor(duration)]);
+  await audit(req, "USER_SUSPENDED", "user", id, { duration, reason }, await userLabel(id));
+  forget(id); res.json({ success: true });
+}));
+router.post("/hq/users/:id/restrict", adminAuth, wrap(async (req, res) => {
+  const id = req.params.id, duration = s(req.body.duration, 12) || "30days";
+  const list = Array.isArray(req.body.restrictions) ? req.body.restrictions.map((x) => s(x, 20).toLowerCase()).filter(Boolean) : [];
+  if (!list.length) return res.status(400).json({ success: false, error: "PICK_AT_LEAST_ONE" });
+  await run("INSERT INTO user_restrictions (id,user_id,restrictions,duration,restricted_by,expires_at) VALUES ($1,$2,$3,$4,$5,$6)", [uuidv4(), id, JSON.stringify(list), duration, req.admin.id, expiryFor(duration)]);
+  await audit(req, "USER_RESTRICTED", "user", id, { list, duration }, await userLabel(id));
+  forget(id); res.json({ success: true });
+}));
+router.post("/hq/users/:id/lift", adminAuth, wrap(async (req, res) => {
+  const id = req.params.id, kind = s(req.body.kind, 12) || "all";
+  if (kind === "block" || kind === "all") await run("DELETE FROM user_blocks WHERE user_id=$1", [id]);
+  if (kind === "suspend" || kind === "all") await run("DELETE FROM user_suspensions WHERE user_id=$1", [id]);
+  if (kind === "restrict" || kind === "all") await run("DELETE FROM user_restrictions WHERE user_id=$1", [id]);
+  await audit(req, "USER_LIFTED_" + kind.toUpperCase(), "user", id, null, await userLabel(id));
+  forget(id); res.json({ success: true });
+}));
+router.post("/hq/users/:id/force-logout", adminAuth, wrap(async (req, res) => {
+  const id = req.params.id;
+  await run("INSERT INTO user_force_logout (user_id, after_ms) VALUES ($1,$2) ON CONFLICT(user_id) DO UPDATE SET after_ms=excluded.after_ms", [id, Date.now()]);
+  await rows("UPDATE sessions SET revoked_at=CURRENT_TIMESTAMP WHERE user_id=$1 AND revoked_at IS NULL", [id]);
+  let forgot = false;
+  if (req.body && req.body.forgetDevices) { try { await run("DELETE FROM trusted_devices WHERE user_id=$1", [id]); forgot = true; } catch (e) { /* table may differ */ } }
+  await audit(req, "USER_FORCE_LOGOUT", "user", id, { forgetDevices: forgot }, await userLabel(id));
+  forget(id); res.json({ success: true, forgotDevices: forgot });
+}));
+router.post("/hq/users/:id/verify", adminAuth, wrap(async (req, res) => {
+  const id = req.params.id, on = req.body.on !== false;
+  if (on) await run("UPDATE users SET is_verified=1, verified_label=$1, updated_at=CURRENT_TIMESTAMP WHERE id=$2", [s(req.body.label, 60) || "Verified Account", id]);
+  else await run("UPDATE users SET is_verified=0, verified_label=NULL, updated_at=CURRENT_TIMESTAMP WHERE id=$1", [id]);
+  await audit(req, on ? "USER_VERIFIED" : "USER_UNVERIFIED", "user", id, null, await userLabel(id));
+  res.json({ success: true });
+}));
+router.post("/hq/users/:id/reset-2fa", adminAuth, wrap(async (req, res) => {
+  const id = req.params.id;
+  await run("DELETE FROM user_2fa WHERE user_id=$1", [id]);
+  await rows("UPDATE users SET two_factor_enabled=0 WHERE id=$1", [id]);
+  await audit(req, "USER_2FA_RESET", "user", id, null, await userLabel(id));
+  res.json({ success: true });
+}));
+router.post("/hq/users/:id/send-reset-email", adminAuth, wrap(async (req, res) => {
+  const u = await one("SELECT email FROM users WHERE id=$1", [req.params.id]);
+  if (!u) return res.status(404).json({ success: false, error: "NOT_FOUND" });
+  const port = process.env.PORT || 3000;
+  const r = await fetch(`http://127.0.0.1:${port}/api/v1/auth/forgot-password`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: u.email })
+  });
+  await audit(req, "USER_PASSWORD_RESET_SENT", "user", req.params.id, { status: r.status }, u.email);
+  res.json({ success: r.ok, status: r.status });
+}));
+router.post("/hq/users/:id/change-email", adminAuth, wrap(async (req, res) => {
+  const email = s(req.body.email, 200).toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return res.status(400).json({ success: false, error: "BAD_EMAIL" });
+  const dup = await one("SELECT id FROM users WHERE lower(email)=$1 AND id<>$2", [email, req.params.id]);
+  if (dup) return res.status(409).json({ success: false, error: "EMAIL_IN_USE" });
+  const old = await one("SELECT email FROM users WHERE id=$1", [req.params.id]);
+  await run("UPDATE users SET email=$1, updated_at=CURRENT_TIMESTAMP WHERE id=$2", [email, req.params.id]);
+  await audit(req, "USER_EMAIL_CHANGED", "user", req.params.id, { from: old && old.email, to: email });
+  res.json({ success: true });
+}));
+router.post("/hq/users/:id/account", adminAuth, wrap(async (req, res) => {
+  const id = req.params.id, action = s(req.body.action, 10);
+  if (action === "delete") {
+    await run("UPDATE users SET account_status='deleted', deleted_at=CURRENT_TIMESTAMP WHERE id=$1", [id]);
+    await run("INSERT INTO user_force_logout (user_id, after_ms) VALUES ($1,$2) ON CONFLICT(user_id) DO UPDATE SET after_ms=excluded.after_ms", [id, Date.now()]);
+  } else if (action === "restore") {
+    await run("UPDATE users SET account_status='active', deleted_at=NULL WHERE id=$1", [id]);
+  } else return res.status(400).json({ success: false, error: "BAD_ACTION" });
+  await audit(req, "USER_ACCOUNT_" + action.toUpperCase(), "user", id, null, await userLabel(id));
+  forget(id); res.json({ success: true });
+}));
+router.post("/hq/users/:id/notify", adminAuth, wrap(async (req, res) => {
+  const title = s(req.body.title, 80) || "Connecto System Notification", body = s(req.body.body, 400);
+  if (!body || !notifySvc) return res.status(400).json({ success: false, error: "BODY_REQUIRED" });
+  await notifySvc.notify({ userId: req.params.id, type: "SYSTEM_ADMIN_MESSAGE", title, body });
+  await audit(req, "USER_NOTIFIED", "user", req.params.id, { title }, await userLabel(req.params.id));
+  res.json({ success: true });
+}));
+
+/* ------------------------------ POSTS ------------------------------ */
+router.get("/hq/posts", adminAuth, wrap(async (req, res) => {
+  const filter = s(req.query.filter, 12) || "recent";
+  const q = s(req.query.q, 60).toLowerCase();
+  const page = Math.max(0, num(req.query.page));
+  const size = 20;
+  const where = [], params = [];
+  if (filter === "deleted") where.push("p.deleted_at IS NOT NULL"); else where.push("p.deleted_at IS NULL");
+  if (q) { params.push("%" + q + "%"); where.push(`(lower(COALESCE(p.text,'')) LIKE $${params.length} OR lower(u.username) LIKE $${params.length})`); }
+  let order = "p.created_at DESC";
+  if (filter === "top") { params.push(iso(Date.now() - 30 * DAY)); where.push(`p.created_at >= $${params.length}`); order = "score DESC"; }
+  if (filter === "low") { params.push(iso(Date.now() - DAY)); where.push(`p.created_at < $${params.length}`); params.push(iso(Date.now() - 30 * DAY)); where.push(`p.created_at >= $${params.length}`); order = "score ASC, p.created_at DESC"; }
+  if (filter === "viral") where.push("COALESCE(ps.stage,0) >= 4");
+  if (filter === "boosted") where.push("af.mode='boost'");
+  const build = (withReports) => `SELECT p.id, substr(COALESCE(p.text,''),1,120) text, p.author_id, u.username, p.created_at, p.deleted_at, p.warning_label,
+      (SELECT COUNT(*) FROM reactions r WHERE r.post_id=p.id) likes,
+      (SELECT COUNT(*) FROM comments c WHERE c.post_id=p.id AND c.deleted_at IS NULL) comments,
+      (SELECT COUNT(*) FROM post_views v WHERE v.post_id=p.id) views,
+      ${withReports ? "(SELECT COUNT(*) FROM reports rp WHERE rp.post_id=p.id)" : "0"} reports,
+      (SELECT type FROM media m WHERE m.post_id=p.id LIMIT 1) media_type,
+      ps.stage, ps.state, af.mode admin_mode,
+      ((SELECT COUNT(*) FROM reactions r2 WHERE r2.post_id=p.id)*3 + (SELECT COUNT(*) FROM comments c2 WHERE c2.post_id=p.id AND c2.deleted_at IS NULL)*5 + (SELECT COUNT(*) FROM post_views v2 WHERE v2.post_id=p.id)) score
+    FROM posts p JOIN users u ON u.id=p.author_id
+    LEFT JOIN post_stats ps ON ps.post_id=p.id LEFT JOIN post_admin_flags af ON af.post_id=p.id
+    WHERE ${where.join(" AND ")} ${filter === "reported" ? "" : ""}
+    ORDER BY ${order} LIMIT ${size} OFFSET ${page * size}`;
+  let list = [];
+  try { list = (await query(build(true), params)).rows; } catch (e) { list = (await query(build(false), params)).rows; }
+  if (filter === "reported") list = list.filter((p) => num(p.reports) > 0);
+  res.json({ success: true, page, size, posts: list.map((p) => ({ ...p, likes: num(p.likes), comments: num(p.comments), views: num(p.views), reports: num(p.reports), score: num(p.score) })) });
+}));
+
+router.post("/hq/posts/:id/delete", adminAuth, wrap(async (req, res) => {
+  await run("UPDATE posts SET deleted_at=CURRENT_TIMESTAMP WHERE id=$1", [req.params.id]);
+  await audit(req, "POST_DELETED", "post", req.params.id, { reason: s(req.body.reason, 200) });
+  res.json({ success: true });
+}));
+router.post("/hq/posts/:id/restore", adminAuth, wrap(async (req, res) => {
+  await run("UPDATE posts SET deleted_at=NULL WHERE id=$1", [req.params.id]);
+  await audit(req, "POST_RESTORED", "post", req.params.id);
+  res.json({ success: true });
+}));
+router.post("/hq/posts/:id/boost", adminAuth, wrap(async (req, res) => {
+  const id = req.params.id;
+  const hours = Math.min(720, Math.max(1, num(req.body.hours) || 72));
+  const stage = Math.min(5, Math.max(2, num(req.body.stage) || 4));
+  const until = iso(Date.now() + hours * 3600000);
+  await run("INSERT INTO post_admin_flags (post_id, mode, stage, until, by_admin) VALUES ($1,'boost',$2,$3,$4) ON CONFLICT(post_id) DO UPDATE SET mode='boost', stage=excluded.stage, until=excluded.until, by_admin=excluded.by_admin", [id, stage, until, req.admin.id]);
+  await rows("INSERT OR IGNORE INTO post_stats (post_id) VALUES ($1)", [id]);
+  await rows("UPDATE post_stats SET stage=MAX(stage,$2), state=$3, reason='boosted by Connecto admin', updated_at=CURRENT_TIMESTAMP WHERE post_id=$1", [id, stage, stage >= 4 ? "viral" : "boosted"]);
+  await audit(req, "POST_BOOSTED", "post", id, { hours, stage });
+  res.json({ success: true, until });
+}));
+router.post("/hq/posts/:id/limit", adminAuth, wrap(async (req, res) => {
+  const id = req.params.id;
+  await run("INSERT INTO post_admin_flags (post_id, mode, by_admin) VALUES ($1,'limit',$2) ON CONFLICT(post_id) DO UPDATE SET mode='limit', stage=NULL, until=NULL, by_admin=excluded.by_admin", [id, req.admin.id]);
+  await rows("INSERT OR IGNORE INTO post_stats (post_id) VALUES ($1)", [id]);
+  await rows("UPDATE post_stats SET state='limited', reason='limited by Connecto admin', updated_at=CURRENT_TIMESTAMP WHERE post_id=$1", [id]);
+  await audit(req, "POST_LIMITED", "post", id);
+  res.json({ success: true });
+}));
+router.post("/hq/posts/:id/clear-flag", adminAuth, wrap(async (req, res) => {
+  await run("DELETE FROM post_admin_flags WHERE post_id=$1", [req.params.id]);
+  await rows("UPDATE post_stats SET state='testing', reason='admin flag cleared', updated_at=CURRENT_TIMESTAMP WHERE post_id=$1", [req.params.id]);
+  await audit(req, "POST_FLAG_CLEARED", "post", req.params.id);
+  res.json({ success: true });
+}));
+router.post("/hq/posts/:id/label", adminAuth, wrap(async (req, res) => {
+  const text = s(req.body.text, 120);
+  if (text) {
+    await run("UPDATE posts SET warning_label=$1, warning_label_style=$2 WHERE id=$3", [text, s(req.body.style, 20) || "faded", req.params.id]);
+    await rows("INSERT INTO warning_labels (id, post_id, text, style, added_by) VALUES ($1,$2,$3,$4,$5)", [uuidv4(), req.params.id, text, s(req.body.style, 20) || "faded", req.admin.id]);
+  } else {
+    await run("UPDATE posts SET warning_label=NULL, warning_label_style=NULL WHERE id=$1", [req.params.id]);
+  }
+  await audit(req, text ? "POST_LABELLED" : "POST_LABEL_REMOVED", "post", req.params.id, { text });
+  res.json({ success: true });
+}));
+
+/* ------------------------------ REPORTS and MODERATION ------------------------------ */
+router.get("/hq/reports", adminAuth, wrap(async (req, res) => {
+  const status = s(req.query.status, 12) || "pending";
+  const list = await rows(
+    `SELECT r.id, r.category, r.description, r.status, r.created_at, r.post_id, r.message_id, r.reported_user_id, r.reporter_id,
+            ru.username reported_username, rp.username reporter_username, substr(COALESCE(p.text,''),1,120) post_text
+       FROM reports r
+       LEFT JOIN users ru ON ru.id = r.reported_user_id LEFT JOIN users rp ON rp.id = r.reporter_id LEFT JOIN posts p ON p.id = r.post_id
+      WHERE ${status === "all" ? "1=1" : "COALESCE(r.status,'pending') = $1"} ORDER BY r.created_at DESC LIMIT 100`,
+    status === "all" ? [] : [status]);
+  res.json({ success: true, reports: list });
+}));
+router.post("/hq/reports/:id/resolve", adminAuth, wrap(async (req, res) => {
+  const status = s(req.body.status, 12) === "dismissed" ? "dismissed" : "resolved";
+  await run("UPDATE reports SET status=$1, reviewed_at=CURRENT_TIMESTAMP WHERE id=$2", [status, req.params.id]);
+  await audit(req, "REPORT_" + status.toUpperCase(), "report", req.params.id);
+  res.json({ success: true });
+}));
+router.get("/hq/moderation", adminAuth, wrap(async (req, res) => {
+  res.json({
+    success: true,
+    events: await rows("SELECT * FROM moderation_events ORDER BY created_at DESC LIMIT 100"),
+    labelled: await rows("SELECT p.id, substr(COALESCE(p.text,''),1,100) text, p.warning_label, u.username FROM posts p JOIN users u ON u.id=p.author_id WHERE p.warning_label IS NOT NULL AND p.warning_label<>'' AND p.deleted_at IS NULL ORDER BY p.created_at DESC LIMIT 50")
+  });
+}));
+
+/* ------------------------------ BROADCAST (system messages) ------------------------------ */
+router.post("/hq/broadcast", adminAuth, wrap(async (req, res) => {
+  const title = s(req.body.title, 80) || "Connecto System Notification", body = s(req.body.body, 500);
+  const audience = s(req.body.audience, 40) || "all";
+  if (!body || !notifySvc) return res.status(400).json({ success: false, error: "BODY_REQUIRED" });
+  let ids = [];
+  if (audience === "all") ids = await rows("SELECT id FROM users WHERE account_status='active' AND deleted_at IS NULL LIMIT 20000");
+  else if (audience === "verified") ids = await rows("SELECT id FROM users WHERE account_status='active' AND is_verified=1 LIMIT 20000");
+  else if (audience === "no2fa") ids = await rows("SELECT id FROM users WHERE account_status='active' AND id NOT IN (SELECT user_id FROM user_2fa WHERE enabled=1) LIMIT 20000");
+  else if (audience === "online" && insights) ids = (await insights._test.onlineNow()).map((o) => ({ id: o.user_id }));
+  else if (audience.startsWith("country:")) ids = await rows("SELECT id FROM users WHERE account_status='active' AND lower(country)=lower($1) LIMIT 20000", [audience.slice(8)]);
+  else return res.status(400).json({ success: false, error: "BAD_AUDIENCE" });
+  const msgId = uuidv4();
+  await run("INSERT INTO admin_messages (id,title,body,audience,targeted,by_admin) VALUES ($1,$2,$3,$4,$5,$6)", [msgId, title, body, audience, ids.length, req.admin.id]);
+  await audit(req, "BROADCAST_SENT", "broadcast", msgId, { audience, targeted: ids.length, title });
+  res.json({ success: true, targeted: ids.length, id: msgId });
+  // deliver in the background, 8 at a time
+  (async () => {
+    let done = 0, i = 0;
+    const worker = async () => {
+      while (i < ids.length) {
+        const row = ids[i++];
+        try { await notifySvc.notify({ userId: row.id, type: "SYSTEM_ADMIN_MESSAGE", title, body }); done++; } catch (e) { /* skip one user */ }
+      }
+    };
+    await Promise.all(Array.from({ length: 8 }, worker));
+    await rows("UPDATE admin_messages SET delivered=$1 WHERE id=$2", [done, msgId]);
+  })().catch(() => {});
+}));
+router.get("/hq/broadcasts", adminAuth, wrap(async (req, res) => {
+  res.json({ success: true, items: await rows("SELECT id,title,body,audience,targeted,delivered,created_at FROM admin_messages ORDER BY created_at DESC LIMIT 50") });
+}));
+
+/* ------------------------------ SWITCHES ------------------------------ */
+router.get("/hq/switches", adminAuth, wrap(async (req, res) => {
+  await rows("INSERT OR IGNORE INTO feature_flags (key, value, description, category) VALUES ('email_sending_enabled','true','Allow the server to send any email','general')");
+  const list = await rows("SELECT key, value, description, category FROM feature_flags ORDER BY category, key");
+  res.json({
+    success: true, flags: list,
+    maintenanceMessage: (await getMeta("maintenance_message")) || "",
+    minAppVersion: num(await getMeta("min_app_version")),
+    globalLogoutAt: num(await getMeta("global_logout_after")) || null
+  });
+}));
+router.post("/hq/switches/:key", adminAuth, wrap(async (req, res) => {
+  const key = s(req.params.key, 60), value = String(req.body.value) === "true" ? "true" : "false";
+  const exists = await one("SELECT key FROM feature_flags WHERE key=$1", [key]);
+  if (!exists) return res.status(404).json({ success: false, error: "NOT_FOUND" });
+  await run("UPDATE feature_flags SET value=$1, updated_by=$2, updated_at=CURRENT_TIMESTAMP WHERE key=$3", [value, req.admin.id, key]);
+  cache.flags.at = 0;
+  await audit(req, "SWITCH_" + key.toUpperCase(), "switch", key, { value });
+  res.json({ success: true });
+}));
+router.post("/hq/maintenance", adminAuth, wrap(async (req, res) => {
+  const on = req.body.on === true;
+  if (typeof req.body.message === "string") await setMeta("maintenance_message", s(req.body.message, 300));
+  await run("UPDATE feature_flags SET value=$1, updated_by=$2, updated_at=CURRENT_TIMESTAMP WHERE key='maintenance_mode'", [on ? "true" : "false", req.admin.id]);
+  cache.flags.at = 0;
+  await audit(req, on ? "MAINTENANCE_ON" : "MAINTENANCE_OFF", "switch", "maintenance_mode");
+  res.json({ success: true });
+}));
+router.post("/hq/min-version", adminAuth, wrap(async (req, res) => {
+  await setMeta("min_app_version", num(req.body.version));
+  await audit(req, "MIN_VERSION_SET", "switch", "min_app_version", { version: num(req.body.version) });
+  res.json({ success: true });
+}));
+router.post("/hq/global-logout", adminAuth, wrap(async (req, res) => {
+  if (s(req.body.confirm, 40) !== "LOGOUT EVERYONE") return res.status(400).json({ success: false, error: "CONFIRM_REQUIRED" });
+  const t = Date.now();
+  await setMeta("global_logout_after", t);
+  cache.global.at = 0;
+  await rows("UPDATE sessions SET revoked_at=CURRENT_TIMESTAMP WHERE revoked_at IS NULL");
+  await audit(req, "GLOBAL_LOGOUT", "switch", "global_logout", { at: t });
+  res.json({ success: true });
+}));
+
+/* ------------------------------ AUDIT ------------------------------ */
+router.get("/hq/audit", adminAuth, wrap(async (req, res) => {
+  res.json({ success: true, items: await rows("SELECT admin_email, action, target_type, target_id, target_label, new_value, created_at FROM control_audit_log ORDER BY created_at DESC LIMIT 150") });
+}));
+
+/* ------------------------------ panel page ------------------------------ */
+const fs = require("fs");
+const path = require("path");
+function panelFile(name) { return fs.readFileSync(path.join(__dirname, "adminhub-assets", name), "utf8"); }
+router.get("/" + PANEL_SLUG, (req, res) => {
+  res.set({ "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'" })
+    .type("html").send(panelFile("panel.html").replace(/__SLUG__/g, PANEL_SLUG));
+});
+router.get("/" + PANEL_SLUG + "/app.js", (req, res) => {
+  res.set({ "Cache-Control": "no-store", "X-Robots-Tag": "noindex" }).type("application/javascript").send(panelFile("panel.js"));
+});
+
+module.exports = { router, guard, PANEL_SLUG, _test: { expiryFor, restrictionFor, normPath, userState } };
