@@ -222,8 +222,19 @@ module.exports = function (router, H) {
     await audit(req, "DEVICES_BANNED", "user", id, { n }, await userLabel(id));
     res.json({ success: true, banned: n });
   }));
+  router.get("/hq/devices/banned", adminAuth, wrap(async (req, res) => {
+    const list = await rows(`SELECT b.device_id, b.user_id, b.reason, b.created_at, u.username, u.email
+      FROM banned_devices b LEFT JOIN users u ON u.id=b.user_id ORDER BY b.created_at DESC LIMIT 500`);
+    res.json({ success: true, devices: list });
+  }));
   router.post("/hq/devices/unban", adminAuth, wrap(async (req, res) => {
+    if (req.body && req.body.all === true) {
+      await run("DELETE FROM banned_devices"); cache.devices.clear();
+      await audit(req, "DEVICES_UNBANNED_ALL", "device", "all", null);
+      return res.json({ success: true, all: true });
+    }
     await run("DELETE FROM banned_devices WHERE user_id=$1 OR device_id=$1", [s(req.body.id, 80)]); cache.devices.clear();
+    await audit(req, "DEVICES_UNBANNED", "device", s(req.body.id, 80), null);
     res.json({ success: true });
   }));
 
