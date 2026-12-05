@@ -327,6 +327,8 @@ app.use(express.json({ limit: "10mb" }));
 app.use(require("./src/routes/insights").tracker);
 /* [HQ-GUARD] makes blocks, suspensions, restrictions, maintenance and forced logout real */
 app.use(require("./src/routes/adminhub").guard);
+/* [RECOVERY-ROUTES] find account, recovery without email, sign-up wizard, birthdays */
+app.use("/api/v1", require("./src/routes/recovery").router);
 /* [TWOFA] two-factor authentication: gate sits BEFORE the login routes */
 const __twofa = require("./src/routes/twofa");
 app.use("/api/v1", __twofa.gate);
