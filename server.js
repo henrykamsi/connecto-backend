@@ -329,6 +329,8 @@ app.use(require("./src/routes/insights").tracker);
 app.use(require("./src/routes/adminhub").guard);
 /* [RECOVERY-ROUTES] find account, recovery without email, sign-up wizard, birthdays */
 app.use("/api/v1", require("./src/routes/recovery").router);
+/* [CREATOR-ROUTES] challenges, BX, creator application, monetization rules */
+app.use("/api/v1", require("./src/routes/creator").router);
 /* [TWOFA] two-factor authentication: gate sits BEFORE the login routes */
 const __twofa = require("./src/routes/twofa");
 app.use("/api/v1", __twofa.gate);

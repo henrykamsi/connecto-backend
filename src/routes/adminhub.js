@@ -737,6 +737,7 @@ router.get("/" + PANEL_SLUG + "/app.js", (req, res) => {
 
 /* v2 extras */
 require("./adminhub2")(router, { adminAuth, audit, wrap, rows, one, s, num, iso, nowIso, expiryFor, forget, userLabel, getMeta, setMeta, cache, flags, userState, canon, KEYS, PANEL_SLUG, sec });
+try { require("./creator").admin(router, { adminAuth, wrap, audit }); } catch (e) { console.error("[CREATOR] admin hook:", e.message); }
 if (sec) { sec.setChangeHook((uid) => forget(uid)); router.use("/", sec.router); }
 
 module.exports = { router, guard, PANEL_SLUG, _test: { expiryFor, restrictionFor, normPath, userState } };
