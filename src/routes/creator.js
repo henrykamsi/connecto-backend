@@ -766,6 +766,40 @@ function admin(r, H) {
     res.json({ success: true, decision: d });
   });
 
+  /* who performs their tasks: per creator done / missed / open + BX */
+  get("/hq/creator/performance", async (req, res) => {
+    const list = await rows(
+      `SELECT c.user_id, u.username, u.first_name, u.surname,
+         SUM(CASE WHEN c.status='done' THEN 1 ELSE 0 END) AS done,
+         SUM(CASE WHEN c.status='missed' AND COALESCE(c.admin_decision,'')<>'excused' THEN 1 ELSE 0 END) AS missed,
+         SUM(CASE WHEN c.status='missed' AND COALESCE(c.admin_decision,'')='excused' THEN 1 ELSE 0 END) AS excused,
+         SUM(CASE WHEN c.status='open' THEN 1 ELSE 0 END) AS open_tasks,
+         MAX(COALESCE(c.done_at,0)) AS last_done
+       FROM challenges c JOIN users u ON u.id=c.user_id GROUP BY c.user_id ORDER BY done DESC, missed ASC LIMIT 300`);
+    const out = [];
+    for (const r of list) {
+      const w = await balanceOf(r.user_id);
+      const total = num(r.done) + num(r.missed);
+      out.push({ userId: r.user_id, username: r.username, name: [r.first_name, r.surname].filter(Boolean).join(" "), done: num(r.done), missed: num(r.missed), excused: num(r.excused), open: num(r.open_tasks), rate: total ? Math.round((num(r.done) / total) * 100) : null, lastDone: num(r.last_done) || null, bxBalance: w.balance, bxLifetime: w.lifetime });
+    }
+    res.json({ success: true, people: out });
+  });
+  /* one task for ONE person (different user, different challenge) */
+  post("/hq/creator/give", async (req, res) => {
+    const b = req.body || {};
+    const u = (await one("SELECT id, username FROM users WHERE id=$1 OR lower(username)=lower($1) LIMIT 1", [s(b.user, 80)]));
+    if (!u) return res.status(404).json({ success: false, message: "User not found" });
+    const metrics = ["post_original", "follow_users", "watch_post", "like_post", "comment", "send_message", "open_app", "set_photo", "set_bio", "set_interests", "watch_top"];
+    const metric = metrics.includes(b.metric) ? b.metric : "open_app";
+    const C = await cfg(), now = Date.now();
+    const hours = Math.max(1, num(b.hours, 24));
+    const t = { id: "g_" + crypto.randomBytes(4).toString("hex"), title: s(b.title, 140) || "A task for you", description: s(b.description, 300), metric, target: Math.max(1, num(b.target, 1)), reward: Math.max(0, num(b.reward, 100)), route: s(b.route, 60) || "home", source: "admin" };
+    const kind = b.kind === "weekly" ? "weekly" : "daily";
+    await insertChallenge(u.id, t, kind, "G" + t.id, now, now + hours * HOUR);
+    await sysNotify(u.id, "CHALLENGE", "A new challenge for you 🎯", t.title, { route: "challenges" });
+    res.json({ success: true, userId: u.id, username: u.username });
+  });
+
   get("/hq/creator/leaderboard", async (req, res) => {
     const since = req.query.scope === "all" ? 0 : weekStart(Date.now(), (await cfg()).tz_offset_min);
     res.json({ success: true, leaderboard: await rows(

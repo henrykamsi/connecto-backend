@@ -69,18 +69,33 @@
   }
 
   /* ---------------- shell ---------------- */
-  var TABS = [['overview', 'Overview'], ['health', 'System check'], ['users', 'Users'], ['posts', 'Posts'], ['suspicious', 'Suspicious'], ['reports', 'Reports'], ['comments', 'Comments'], ['messages', 'Messages'], ['safety', 'Safety'], ['geo', 'Locations'], ['credentials', 'Credentials'], ['switches', 'Switches'], ['live', 'Live'], ['orgs', 'Organizations'], ['audit', 'Audit']];
+  var TABS = [
+    ['#', 'Command center'], ['overview', 'Overview'], ['health', 'System check'],
+    ['#', 'Creator program'], ['cr_overview', 'Creator overview'], ['cr_apps', 'Applications'], ['cr_tasks', 'Tasks'], ['cr_people', 'Task performance'], ['cr_board', 'Leaderboard'], ['cr_misses', 'Skipped challenges'], ['cr_countries', 'Eligible countries'], ['cr_settings', 'Rules & BX'],
+    ['#', 'People & content'], ['users', 'Users'], ['posts', 'Posts'], ['comments', 'Comments'], ['reports', 'Reports'], ['suspicious', 'Suspicious'],
+    ['#', 'Communicate'], ['messages', 'Messages'],
+    ['#', 'Control'], ['switches', 'Switches & versions'], ['safety', 'Safety'], ['geo', 'Locations'], ['live', 'Live'],
+    ['#', 'Admin'], ['credentials', 'Credentials'], ['orgs', 'Organizations'], ['audit', 'Audit']
+  ];
+  var TITLES = { overview: ['Overview', 'Users, growth, content and traffic at a glance'], health: ['System check', 'Live test that blocks, switches and logout are enforced'],
+    cr_overview: ['Creator overview', 'How the creator program is doing'], cr_apps: ['Creator applications', 'Who applied, what they meet, what they still need'], cr_tasks: ['Creator tasks', 'Daily and weekly challenges - create, edit and drop them'],
+    cr_people: ['Task performance', 'Who completes their tasks and who does not'], cr_board: ['Leaderboard', 'BX ranking of creators'], cr_misses: ['Skipped challenges', 'Approve (excuse) or decline missed tasks'], cr_countries: ['Eligible countries', 'Where people can apply to become a creator'], cr_settings: ['Rules & BX', 'Targets, thresholds and rewards'],
+    users: ['Users', 'Find and manage any account'], posts: ['Posts', 'Review, boost or limit posts'], comments: ['Comments', 'Search and remove comments'], reports: ['Reports', 'What people reported'], suspicious: ['Suspicious activity', 'Accounts that look hacked or abusive'],
+    messages: ['Messages', 'Broadcast to everyone or a group'], switches: ['Switches & versions', 'Turn parts of the app on or off, banner, maintenance and forced updates'], safety: ['Safety', 'Blocked words and filters'], geo: ['Locations', 'Where users are'], live: ['Live activity', 'What is happening right now'],
+    credentials: ['Credentials', 'Service keys'], orgs: ['Organizations', 'Brand and group accounts'], audit: ['Audit log', 'Everything admins did'] };
   function shell() {
     app.innerHTML = '<header><div class="top"><div class="brand">Connecto <i>HQ</i></div><div><span class="mut" style="font-size:12px">' + esc(S.admin ? S.admin.email : '') + '</span> <button class="btn s" data-act="logout">Sign out</button></div></div><div class="nav">' +
-      TABS.map(function (t) { return '<button data-act="tab" data-tab="' + t[0] + '" class="' + (S.tab === t[0] ? 'on' : '') + '">' + t[1] + '</button>'; }).join('') + '</div></header><main id="view"><div class="mut">Loading...</div></main>';
+      TABS.map(function (t) { return t[0] === '#' ? '<div class="grp">' + t[1] + '</div>' : '<button data-act="tab" data-tab="' + t[0] + '" class="' + (S.tab === t[0] ? 'on' : '') + '">' + t[1] + '</button>'; }).join('') + '</div></header><main id="view"><div class="mut">Loading...</div></main>';
     render();
   }
-  function view(h) { var v = document.getElementById('view'); if (v) v.innerHTML = h; }
+  function view(h) { var v = document.getElementById('view'); if (v) { var t = TITLES[S.tab]; v.innerHTML = (t ? '<div class="pagehead"><div><h1>' + esc(t[0]) + '</h1><div class="sub">' + esc(t[1]) + '</div></div><button class="btn s" data-act="refresh">Refresh</button></div>' : '') + h; } }
   function render() {
     var t = S.tab;
     document.querySelectorAll('.nav button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-tab') === t); });
     view('<div class="mut">Loading...</div>');
-    ({ overview: vOverview, users: vUsers, posts: vPosts, reports: vReports, messages: vMessages, safety: vSafety, orgs: vOrgs, switches: vSwitches, audit: vAudit, health: vHealth, suspicious: vSuspicious, comments: vComments, geo: vGeo, credentials: vCreds, live: vLive })[t]();
+    var V = { overview: vOverview, users: vUsers, posts: vPosts, reports: vReports, messages: vMessages, safety: vSafety, orgs: vOrgs, switches: vSwitches, audit: vAudit, health: vHealth, suspicious: vSuspicious, comments: vComments, geo: vGeo, credentials: vCreds, live: vLive,
+      cr_overview: vCrOverview, cr_apps: vCrApps, cr_tasks: vCrTasks, cr_people: vCrPeople, cr_board: vCrBoard, cr_misses: vCrMisses, cr_countries: vCrCountries, cr_settings: vCrSettings };
+    (V[t] || vOverview)();
   }
 
   /* ---------------- overview ---------------- */
@@ -92,23 +107,76 @@
     return h + '</table></div>';
   }
   function pair(o) { return Object.keys(o || {}).map(function (k) { return [k, o[k]]; }); }
+  /* ---- tiny chart helpers (inline SVG, no library) ---- */
+  function nums(rows, k) { return (rows || []).map(function (r) { return Number(r[k]) || 0; }); }
+  function spark(vals, color) {
+    if (!vals || vals.length < 2) return '';
+    var w = 90, h = 34, mx = Math.max.apply(null, vals), mn = Math.min.apply(null, vals), r = (mx - mn) || 1;
+    var pts = vals.map(function (v, i) { return (i * (w / (vals.length - 1))).toFixed(1) + ',' + (h - 3 - ((v - mn) / r) * (h - 8)).toFixed(1); }).join(' ');
+    return '<svg width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '"><polyline fill="none" stroke="' + (color || 'var(--acc)') + '" stroke-width="2" stroke-linejoin="round" points="' + pts + '"/></svg>';
+  }
+  function chartBox(title, sub, inner) { return '<div class="chart"><h3>' + esc(title) + '</h3><div class="sub">' + esc(sub || '') + '</div>' + inner + '</div>'; }
+  function barChart(rows, xk, yk, color) {
+    rows = rows || []; if (!rows.length) return '<div class="mut">no data yet</div>';
+    var W = 520, H = 150, pad = 18, vals = nums(rows, yk), mx = Math.max.apply(null, vals.concat([1])), bw = (W - 10) / rows.length;
+    var h = '<svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">';
+    rows.forEach(function (r, i) {
+      var bh = (vals[i] / mx) * (H - pad - 8), x = 5 + i * bw;
+      h += '<rect x="' + (x + 1).toFixed(1) + '" y="' + (H - pad - bh).toFixed(1) + '" width="' + Math.max(2, bw - 3).toFixed(1) + '" height="' + bh.toFixed(1) + '" rx="2" fill="' + (color || 'var(--acc)') + '"><title>' + esc(r[xk]) + ': ' + vals[i] + '</title></rect>';
+      if (rows.length <= 16 || i % Math.ceil(rows.length / 8) === 0) h += '<text x="' + (x + bw / 2).toFixed(1) + '" y="' + (H - 4) + '" text-anchor="middle">' + esc(String(r[xk]).slice(-5)) + '</text>';
+    });
+    return h + '</svg>';
+  }
+  function lineChart(rows, xk, yk, color) {
+    rows = rows || []; if (rows.length < 2) return '<div class="mut">not enough days yet</div>';
+    var W = 520, H = 150, pad = 18, vals = nums(rows, yk), mx = Math.max.apply(null, vals.concat([1])), step = (W - 20) / (rows.length - 1), c = color || 'var(--acc)';
+    var pts = vals.map(function (v, i) { return [10 + i * step, H - pad - (v / mx) * (H - pad - 12)]; });
+    var path = pts.map(function (p, i) { return (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1); }).join(' ');
+    var h = '<svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none"><path d="' + path + ' L' + pts[pts.length - 1][0].toFixed(1) + ' ' + (H - pad) + ' L10 ' + (H - pad) + ' Z" fill="' + c + '" opacity=".12"/><path d="' + path + '" fill="none" stroke="' + c + '" stroke-width="2.4" stroke-linejoin="round"/>';
+    pts.forEach(function (p, i) { h += '<circle cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="3" fill="' + c + '"><title>' + esc(rows[i][xk]) + ': ' + vals[i] + '</title></circle>'; });
+    [0, Math.floor(rows.length / 2), rows.length - 1].forEach(function (i) { h += '<text x="' + pts[i][0].toFixed(1) + '" y="' + (H - 4) + '" text-anchor="middle">' + esc(String(rows[i][xk]).slice(-5)) + '</text>'; });
+    return h + '</svg>';
+  }
+  function hbars(rows, lk, vk) {
+    rows = (rows || []).slice(0, 8); if (!rows.length) return '<div class="mut">no data yet</div>';
+    var mx = Math.max.apply(null, nums(rows, vk).concat([1]));
+    return rows.map(function (r) { var v = Number(r[vk]) || 0; return '<div style="margin:7px 0"><div style="display:flex;justify-content:space-between;font-size:12px"><span>' + esc(typeof lk === 'function' ? lk(r) : r[lk]) + '</span><b>' + n(v) + '</b></div><div class="pb"><i style="width:' + Math.max(2, v / mx * 100) + '%"></i></div></div>'; }).join('');
+  }
+  function HK(l, v, sub, sp, tone) { return '<div class="k"><span>' + esc(l) + '</span><b>' + esc(v) + '</b>' + (sub ? '<i class="' + (tone || '') + '">' + esc(sub) + '</i>' : '') + (sp || '') + '</div>'; }
+  var OV = [['cc', 'Command center'], ['growth', 'Users & growth'], ['content', 'Content & chat'], ['geo', 'Geography'], ['traffic', 'Traffic & clicks'], ['security', 'Security & email']];
   function vOverview() {
-    call('/api/v1/admin/analytics', '/summary').then(function (j) {
-      var d = j.data, u = d.users, a = d.active, p = d.presence, po = d.posts, c = d.chat, f = d.funnel, h = '';
-      h += '<h2>Right now</h2><div class="grid">' + K('Online now', n(p.onlineCount)) + K('Offline', n(p.offlineCount)) + K('Chatting now', n(p.chattingNow)) + K('Online, not chatting', n(p.notChattingNow)) + K('Logged-in accounts', n(u.loggedInAccounts)) + K('Logged-out accounts', n(u.loggedOutAccounts)) + '</div>';
-      h += '<h2>Active users</h2><div class="grid">' + K('DAU (24h)', n(a.dau)) + K('WAU (7d)', n(a.wau)) + K('MAU (30d)', n(a.mau)) + K('Stickiness', a.stickiness + '%', 'DAU / MAU') + K('Day-1 retention', d.retention.day1.percent + '%') + K('Day-7 retention', d.retention.day7.percent + '%') + K('Day-30 retention', d.retention.day30.percent + '%') + '</div>';
-      h += '<div class="two" style="margin-top:12px">' + T('Online now', [['Who', function (r) { return '<span class="dot"></span>' + esc(r.name) + (r.chatting ? ' <span class="tag b">chatting</span>' : ''); }, '', 1], ['Where', function (r) { return [r.state, r.country].filter(Boolean).join(', '); }], ['Screen', 'screen']], p.online) +
-        T('Active users per day', [['Day', 'd'], ['Users', 'users', 'n'], ['Events', 'events', 'n']], d.activeTrend) + T('Recently offline', [['Who', 'name'], ['Where', function (r) { return [r.state, r.country].filter(Boolean).join(', '); }], ['Last seen', function (r) { return when(r.lastPing); }]], p.recentlyOffline) + T('Online by country', [['Country', 'country'], ['Online', 'count', 'n']], p.onlineByCountry) + '</div>';
-      h += '<h2>Accounts</h2><div class="grid">' + K('Total accounts', n(u.total)) + K('New today', n(u.newToday)) + K('New 7 days', n(u.new7d)) + K('New 30 days', n(u.new30d)) + K('Email verified', u.emailVerified == null ? '?' : n(u.emailVerified)) + K('2FA enabled', n(u.twofaOn)) + K('2FA not enabled', n(u.twofaOff)) + '</div>';
-      h += '<h2>Sign-up, login, security (30 days)</h2><div class="grid">' + pair(f.last30d).map(function (x) { return K(x[0].replace(/_/g, ' '), n(x[1]), '24h: ' + n(f.last24h[x[0]])); }).join('') + '</div>';
-      h += '<div class="two" style="margin-top:12px">' + T('2FA actions', [['Action', 'name'], ['OK', 'ok', 'n'], ['Failed', 'failed', 'n']], d.security.twofaEvents30d) + T('Device approval', [['Action', 'name'], ['Count', 'c', 'n']], d.security.deviceEvents30d) + T('Emails by subject', [['Subject', 'subject'], ['Result', 'name'], ['Count', 'c', 'n']], d.emails.bySubject30d) + T('Email failures', [['Reason', 'reason'], ['Count', 'c', 'n']], d.emails.failureReasons30d) + '</div>';
-      h += '<h2>Posts</h2><div class="grid">' + K('Posts today', n(po.today)) + K('Posts 7 days', n(po.last7d)) + K('Posts 30 days', n(po.last30d)) + K('Viral posts', n(po.viral)) + '</div>';
-      var pc = [['Post', function (r) { return esc(r.title || '(media post)') + ' <span class="mut">@' + esc(r.username) + '</span>'; }, '', 1], ['Likes', 'likes', 'n'], ['Comments', 'comments', 'n'], ['Views', 'views', 'n']];
-      h += '<div class="two" style="margin-top:12px">' + T('Highest engagement (30d)', pc, po.top) + T('Lowest engagement (older than 24h)', pc, po.lowest) + T('Posts per day', [['Day', 'd'], ['Posts', 'c', 'n']], po.perDay) + '</div>';
-      h += '<h2>Chat and profiles</h2><div class="grid">' + K('Messages today', n(c.messagesToday)) + K('Messages 7d', n(c.messages7d)) + K('Messages 30d', n(c.messages30d)) + K('People chatting today', n(c.chattersToday)) + K('Active chats today', n(c.activeConversationsToday)) + K('Profile views today', n(d.profileViews.today)) + K('Profile views 30d', n(d.profileViews.last30d)) + '</div>';
-      h += '<h2>Where users are</h2><div class="two">' + T('Accounts by country', [['Country', 'k'], ['Accounts', 'c', 'n']], d.geo.usersByCountry) + T('Active in 30 days by country', [['Country', 'k'], ['Users', 'c', 'n']], d.geo.activeByCountry30d) + T('Accounts by state', [['State', function (r) { return r.k + ', ' + r.country; }], ['Accounts', 'c', 'n']], d.geo.usersByState) + T('Active in 30 days by state', [['State', function (r) { return r.k + ', ' + r.country; }], ['Users', 'c', 'n']], d.geo.activeByState30d) + '</div>';
-      h += '<h2>Traffic and clicks (30 days)</h2><div class="two">' + T('Where opens come from', [['Source', 'k'], ['Opens', 'c', 'n'], ['Users', 'users', 'n']], d.events.traffic30d) + T('Top screens', [['Screen', 'k'], ['Views', 'c', 'n'], ['Users', 'users', 'n']], d.events.topScreens30d) + T('Top buttons', [['Button', 'button'], ['Screen', 'screen'], ['Clicks', 'c', 'n']], d.events.topButtons30d) + T('Devices', [['Model', 'k'], ['Users', 'c', 'n']], d.events.deviceModels30d) + T('All app events', [['Event', 'name'], ['Count', 'c', 'n'], ['Users', 'users', 'n']], d.events.top30d) + T('API actions', [['Endpoint', 'path'], ['Count', 'c', 'n'], ['Failed', 'failed', 'n']], d.events.topApi30d) + '</div>';
-      h += '<div class="mut" style="margin-top:16px;font-size:12px">Updated ' + new Date(d.generatedAt).toLocaleTimeString() + '. <button class="btn s" data-act="refresh">Refresh</button></div>';
+    var sub = S.ov || 'cc';
+    Promise.all([call('/api/v1/admin/analytics', '/summary'), hq('/creator/overview').catch(function () { return null; }), fetch('/api/v1/system/status').then(function (r) { return r.json(); }).catch(function () { return {}; })]).then(function (R) {
+      var d = R[0].data, cr = R[1], st = R[2] || {}, u = d.users, a = d.active, p = d.presence, po = d.posts, c = d.chat, f = d.funnel, h = '';
+      h += '<div class="subtabs">' + OV.map(function (o) { return '<button data-act="ovtab" data-t="' + o[0] + '" class="' + (sub === o[0] ? 'on' : '') + '">' + o[1] + '</button>'; }).join('') + '</div>';
+      if (sub === 'cc') {
+        var off = Object.keys(st.switches || {}).filter(function (k) { return k !== 'maintenance_mode' && /_enabled$/.test(k) ? st.switches[k] === 'false' : (k === 'read_only_mode' && st.switches[k] === 'true'); });
+        h += '<div class="banner ' + (st.maintenance ? 'bad' : off.length ? '' : 'good') + '"><b>App status: ' + (st.maintenance ? 'IN MAINTENANCE' : off.length ? 'Running with ' + off.length + ' switch(es) off' : 'Everything is on') + '</b><div class="sub">' + (st.maintenance ? 'Users are locked out. Go to Switches & versions to reopen.' : off.length ? 'Off: ' + esc(off.map(function (x) { return x.replace(/_/g, ' '); }).join(', ')) : 'No switches are off.') + (st.banner ? ' Banner showing: "' + esc(st.banner) + '"' : '') + '</div></div>';
+        h += '<div class="hero">' + HK('Online now', n(p.onlineCount), n(p.chattingNow) + ' chatting', spark(nums(d.activeTrend, 'users'))) + HK('Daily active (24h)', n(a.dau), 'Stickiness ' + a.stickiness + '%', spark(nums(d.activeTrend, 'users'), 'var(--ok)')) + HK('Monthly active', n(a.mau), n(a.wau) + ' weekly') + HK('New accounts today', n(u.newToday), n(u.new7d) + ' this week', spark(nums(po.perDay, 'c'), 'var(--warn)')) + HK('Total accounts', n(u.total), n(u.twofaOn) + ' use 2FA') + HK('Posts today', n(po.today), n(po.viral) + ' viral', spark(nums(po.perDay, 'c'))) + HK('Messages today', n(c.messagesToday), n(c.chattersToday) + ' people chatting') + '</div>';
+        if (cr) h += '<h2>Creator program</h2><div class="hero">' + HK('Creators', n(cr.creators)) + HK('Waiting for review', n(cr.pending + cr.qualified), n(cr.qualified) + ' fully qualified', '', cr.qualified ? 'up' : '') + HK('Approved', n(cr.approved)) + HK('Tasks done / missed', n(cr.challengesDone) + ' / ' + n(cr.challengesMissed)) + HK('BX issued', n(cr.bxIssued)) + '</div>';
+        h += '<div class="charts">' + chartBox('Active users per day', 'People who opened the app', lineChart(d.activeTrend, 'd', 'users')) + chartBox('Posts per day', 'New posts', barChart(po.perDay, 'd', 'c', 'var(--ok)')) +
+          chartBox('Retention', 'Share of new users who come back', barChart([{ d: 'Day 1', v: d.retention.day1.percent }, { d: 'Day 7', v: d.retention.day7.percent }, { d: 'Day 30', v: d.retention.day30.percent }], 'd', 'v', 'var(--warn)')) + chartBox('Top countries', 'Accounts by country', hbars(d.geo.usersByCountry, 'k', 'c')) + '</div>';
+        h += '<div class="two">' + T('Online now', [['Who', function (r) { return '<span class="dot"></span>' + esc(r.name) + (r.chatting ? ' <span class="tag b">chatting</span>' : ''); }, '', 1], ['Where', function (r) { return [r.state, r.country].filter(Boolean).join(', '); }], ['Screen', 'screen']], p.online) + T('Highest engagement (30d)', [['Post', function (r) { return esc(r.title || '(media post)') + ' <span class="mut">@' + esc(r.username) + '</span>'; }, '', 1], ['Likes', 'likes', 'n'], ['Views', 'views', 'n']], po.top) + '</div>';
+      } else if (sub === 'growth') {
+        h += '<div class="hero">' + HK('Total accounts', n(u.total)) + HK('New today', n(u.newToday)) + HK('New 7 days', n(u.new7d)) + HK('New 30 days', n(u.new30d)) + HK('Logged in', n(u.loggedInAccounts)) + HK('Logged out', n(u.loggedOutAccounts)) + '</div>';
+        h += '<div class="hero">' + HK('DAU', n(a.dau)) + HK('WAU', n(a.wau)) + HK('MAU', n(a.mau)) + HK('Stickiness', a.stickiness + '%', 'DAU / MAU') + HK('Day-1 retention', d.retention.day1.percent + '%') + HK('Day-7 retention', d.retention.day7.percent + '%') + HK('Day-30 retention', d.retention.day30.percent + '%') + '</div>';
+        h += '<div class="charts">' + chartBox('Active users per day', '', lineChart(d.activeTrend, 'd', 'users')) + chartBox('Events per day', 'Taps and screens', barChart(d.activeTrend, 'd', 'events', 'var(--warn)')) + '</div>';
+        h += '<h2>Accounts quality</h2><div class="hero">' + HK('Email verified', u.emailVerified == null ? '?' : n(u.emailVerified)) + HK('2FA on', n(u.twofaOn)) + HK('2FA off', n(u.twofaOff)) + '</div>';
+        h += '<div class="two">' + T('Recently offline', [['Who', 'name'], ['Where', function (r) { return [r.state, r.country].filter(Boolean).join(', '); }], ['Last seen', function (r) { return when(r.lastPing); }]], p.recentlyOffline) + T('Online by country', [['Country', 'country'], ['Online', 'count', 'n']], p.onlineByCountry) + '</div>';
+      } else if (sub === 'content') {
+        var pc = [['Post', function (r) { return esc(r.title || '(media post)') + ' <span class="mut">@' + esc(r.username) + '</span>'; }, '', 1], ['Likes', 'likes', 'n'], ['Comments', 'comments', 'n'], ['Views', 'views', 'n']];
+        h += '<div class="hero">' + HK('Posts today', n(po.today)) + HK('Posts 7 days', n(po.last7d)) + HK('Posts 30 days', n(po.last30d)) + HK('Viral posts', n(po.viral)) + HK('Messages today', n(c.messagesToday)) + HK('Messages 7d', n(c.messages7d)) + HK('Messages 30d', n(c.messages30d)) + HK('Chatters today', n(c.chattersToday)) + HK('Active chats', n(c.activeConversationsToday)) + HK('Profile views today', n(d.profileViews.today)) + HK('Profile views 30d', n(d.profileViews.last30d)) + '</div>';
+        h += '<div class="charts">' + chartBox('Posts per day', '', barChart(po.perDay, 'd', 'c', 'var(--ok)')) + '</div><div class="two">' + T('Highest engagement (30d)', pc, po.top) + T('Lowest engagement (older than 24h)', pc, po.lowest) + '</div>';
+      } else if (sub === 'geo') {
+        h += '<div class="charts">' + chartBox('Accounts by country', '', hbars(d.geo.usersByCountry, 'k', 'c')) + chartBox('Active in 30 days by country', '', hbars(d.geo.activeByCountry30d, 'k', 'c')) + '</div><div class="two">' + T('Accounts by state', [['State', function (r) { return r.k + ', ' + r.country; }], ['Accounts', 'c', 'n']], d.geo.usersByState) + T('Active in 30 days by state', [['State', function (r) { return r.k + ', ' + r.country; }], ['Users', 'c', 'n']], d.geo.activeByState30d) + '</div>';
+      } else if (sub === 'traffic') {
+        h += '<div class="charts">' + chartBox('Where opens come from', 'Last 30 days', hbars(d.events.traffic30d, 'k', 'c')) + chartBox('Top screens', 'Last 30 days', hbars(d.events.topScreens30d, 'k', 'c')) + chartBox('Devices', 'Phone models', hbars(d.events.deviceModels30d, 'k', 'c')) + '</div><div class="two">' +
+          T('Top buttons', [['Button', 'button'], ['Screen', 'screen'], ['Clicks', 'c', 'n']], d.events.topButtons30d) + T('All app events', [['Event', 'name'], ['Count', 'c', 'n'], ['Users', 'users', 'n']], d.events.top30d) + T('API actions', [['Endpoint', 'path'], ['Count', 'c', 'n'], ['Failed', 'failed', 'n']], d.events.topApi30d) + '</div>';
+      } else {
+        h += '<h2>Sign-up, login and security (30 days)</h2><div class="grid">' + pair(f.last30d).map(function (x) { return K(x[0].replace(/_/g, ' '), n(x[1]), '24h: ' + n(f.last24h[x[0]])); }).join('') + '</div>';
+        h += '<div class="two" style="margin-top:12px">' + T('2FA actions', [['Action', 'name'], ['OK', 'ok', 'n'], ['Failed', 'failed', 'n']], d.security.twofaEvents30d) + T('Device approval', [['Action', 'name'], ['Count', 'c', 'n']], d.security.deviceEvents30d) + T('Emails by subject', [['Subject', 'subject'], ['Result', 'name'], ['Count', 'c', 'n']], d.emails.bySubject30d) + T('Email failures', [['Reason', 'reason'], ['Count', 'c', 'n']], d.emails.failureReasons30d) + '</div>';
+      }
+      h += '<div class="mut" style="margin-top:16px;font-size:12px">Updated ' + new Date(d.generatedAt).toLocaleTimeString() + '.</div>';
       view(h);
     }).catch(function (e) { view('<div class="bad">Could not load: ' + esc(e.message) + '</div>'); fail(e); });
   }
@@ -165,7 +233,7 @@
       var a = 'data-id="' + esc(u.id) + '"';
       h += '<div class="acts">' +
         '<button class="btn d s" data-act="u-block" ' + a + '>Block</button><button class="btn d s" data-act="u-suspend" ' + a + '>Suspend</button><button class="btn s" data-act="u-restrict" ' + a + '>Restrict...</button>' +
-        '<button class="btn s" data-act="u-warn" ' + a + '>Policy violation / warn</button><button class="btn s" data-act="u-hold" ' + a + '>Lock app until verified</button>' + (X.hold ? '<button class="btn p s" data-act="u-holdlift" ' + a + '>Unlock app</button>' : '') + '<button class="btn s" data-act="u-ceo" data-on="' + (X.isCeo ? 0 : 1) + '" ' + a + '>' + (X.isCeo ? 'Remove CEO bypass' : 'Make CEO (bypass)') + '</button><button class="btn d s" data-act="u-bandev" ' + a + '>Ban their devices</button>' +
+        '<button class="btn s" data-act="u-warn" ' + a + '>Policy violation / warn</button><button class="btn s" data-act="u-hold" ' + a + '>Lock app until verified</button>' + (X.hold ? '<button class="btn p s" data-act="u-holdlift" ' + a + '>Unlock app</button>' : '') + '<button class="btn s" data-act="u-ceo" data-on="' + (X.isCeo ? 0 : 1) + '" ' + a + '>' + (X.isCeo ? 'Remove CEO (locks apply again)' : 'Make CEO (skips all locks)') + '</button><button class="btn d s" data-act="u-bandev" ' + a + '>Ban their devices</button>' +
         (X.strikes && X.strikes.length ? '<button class="btn s" data-act="u-strikes0" ' + a + '>Clear strikes</button>' : '') +
         '<button class="btn s" data-act="u-logout" ' + a + '>Log out user</button><button class="btn s" data-act="u-logout2" ' + a + '>Log out + forget devices</button>' +
         '<button class="btn s" data-act="u-verify" data-on="' + (u.is_verified ? 0 : 1) + '" ' + a + '>' + (u.is_verified ? 'Remove verified' : 'Verify') + '</button>' +
@@ -312,19 +380,22 @@
   /* ---------------- switches ---------------- */
   function tog(on, key, label, hint) { return '<div class="sw"><div>' + esc(label) + '<small>' + esc(hint || '') + '</small></div><button class="tog ' + (on ? 'on' : '') + '" data-act="flag" data-key="' + esc(key) + '" data-val="' + (on ? 'false' : 'true') + '"></button></div>'; }
   function vSwitches() {
-    hq('/switches').then(function (j) {
+    Promise.all([hq('/switches'), hq('/banner').catch(function () { return { text: '' }; }), fetch('/api/v1/system/status').then(function (r) { return r.json(); }).catch(function () { return {}; })]).then(function (R) {
+      var j = R[0], bn = R[1], pub = R[2] || {};
       var f = {}; j.flags.forEach(function (x) { f[x.key] = String(x.value).toLowerCase() === 'true'; });
       var maint = !!f.maintenance_mode;
       var h = '<div class="box" style="border-color:' + (maint ? '#7a2a35' : 'var(--line)') + '"><h3>Maintenance mode ' + (maint ? '<span class="tag r">ON - app is closed to users</span>' : '<span class="tag g">off</span>') + '</h3><div class="sub">When ON, every app request gets a maintenance message. You stay in this panel.</div>' +
         '<div class="lab">Message shown to users</div><textarea id="mm" rows="2">' + esc(j.maintenanceMessage || 'Connecto is being upgraded. Please check back soon.') + '</textarea><div class="acts"><button class="btn ' + (maint ? 'p' : 'd') + '" data-act="maint" data-on="' + (maint ? 0 : 1) + '">' + (maint ? 'Turn maintenance OFF' : 'Turn maintenance ON') + '</button></div></div>';
+      h += '<div class="banner good" style="margin-top:12px"><b>What the app is being told right now</b><div class="sub">Read straight from the live server (the same thing phones read): maintenance ' + (pub.maintenance ? '<b class="bad">ON</b>' : 'off') + ' · read-only ' + (pub.readOnly ? '<b class="bad">ON</b>' : 'off') + ' · logins ' + (pub.loginEnabled === false ? '<b class="bad">OFF</b>' : 'on') + ' · sign-ups ' + (pub.signupEnabled === false ? '<b class="bad">OFF</b>' : 'on') + ' · minimum app version ' + (pub.minAppVersion || 'none') + ' · banner ' + (pub.banner ? '"' + esc(pub.banner) + '"' : 'none') + '. The app checks every ~15 seconds, switches reach the server in ~10 seconds.</div></div>';
       h += '<h2>Quick modes</h2><div class="box"><div class="acts" style="margin:0"><button class="btn p" data-act="preset" data-n="normal">Normal</button><button class="btn" data-act="preset" data-n="readonly">Read-only</button><button class="btn d" data-act="preset" data-n="lockdown">Lockdown</button></div><div class="sub" style="margin-top:8px">Read-only: people browse but cannot post, comment or chat. Lockdown: everything that creates content is off.</div></div>';
-      h += '<h2>Banner for every user</h2><div class="box"><input id="bn" placeholder="Short notice shown on top of the app (empty = none)"><div class="acts"><button class="btn p" data-act="banner">Show banner</button><button class="btn" data-act="banner-off">Remove banner</button></div></div>';
+      h += '<h2>Banner for every user</h2><div class="box"><div class="sub" style="margin-bottom:6px">' + (bn.text ? 'Live now: <b>' + esc(bn.text) + '</b>' + (bn.until ? ' (until ' + esc(String(bn.until).replace('T', ' ').slice(0, 16)) + ')' : '') : 'No banner is live.') + '</div><input id="bn" placeholder="Short notice shown on top of the app (empty = none)" value="' + esc(bn.text || '') + '"><select id="bd"><option value="1hour">Show for 1 hour</option><option value="24hours" selected>Show for 24 hours</option><option value="7days">Show for 7 days</option></select><div class="acts"><button class="btn p" data-act="banner">Show banner</button><button class="btn" data-act="banner-off">Remove banner</button></div></div>';
       h += '<h2>App switches</h2><div class="box">';
       var known = { login_enabled: ['Logging in', 'Off = nobody can log in'], read_only_mode: ['Read-only mode', 'On = browse only, no posting, comments or messages'], reels_enabled: ['Reels', 'Off = reels do not load'], search_enabled: ['Search', 'Off = search does not work'], posting_enabled: ['Posting', 'Off = nobody can create posts'], stories_enabled: ['Stories', 'Off = no new stories'], comments_enabled: ['Comments', 'Off = nobody can comment'], reactions_enabled: ['Reactions', 'Off = nobody can like or react'], follows_enabled: ['Following', 'Off = nobody can follow'], image_upload_enabled: ['Image uploads', ''], video_upload_enabled: ['Video uploads', ''], signup_enabled: ['New sign-ups', 'Off = nobody can create an account'], chat_enabled: ['Chat', 'Off = messages cannot be sent'], calls_enabled: ['Calls', 'Off = calls blocked'], feed_enabled: ['Feed', 'Off = feed does not load'], email_sending_enabled: ['Sending emails', 'Off = the server sends no email at all (codes, resets, alerts)'] };
       var used = {};
       Object.keys(known).forEach(function (k) { if (f[k] !== undefined) { used[k] = 1; h += tog(f[k], k, known[k][0], known[k][1]); } });
       j.flags.forEach(function (x) { if (!used[x.key] && x.key !== 'maintenance_mode') h += tog(f[x.key], x.key, x.key.replace(/_/g, ' '), x.description || ''); });
-      h += '</div><h2>Force update</h2><div class="box"><div class="sub">Lowest app version code allowed. 0 = off. (The app needs the update screen to use this.)</div><div class="bar" style="margin-top:8px"><input id="mv" type="number" value="' + esc(j.minAppVersion) + '"><button class="btn p" data-act="minver">Save</button></div></div>';
+      h += '</div><h2>Force update (app version)</h2><div class="box"><div class="sub">Anyone running an app older than this <b>version code</b> sees a full-screen "Please update" page and cannot use the app until they update. 0 = off. The version code is <code>versionCode</code> in your app\'s build.gradle (Android). Current minimum: <b>' + esc(j.minAppVersion || 0) + '</b>.</div><div class="bar" style="margin-top:8px"><input id="mv" type="number" value="' + esc(j.minAppVersion) + '"><button class="btn p" data-act="minver">Save</button><button class="btn" data-act="minver0">Turn off</button></div><div class="sub">Needs the app build that contains the update screen (the new SystemGate file). Older builds ignore it.</div></div>';
+      h += '<h2>What is "CEO bypass"?</h2><div class="box"><div class="sub">A user marked <b>CEO bypass</b> (Users &rarr; Manage &rarr; Make CEO) is exempt from every lock in this panel: maintenance, read-only, switches that are off, sign-in pause, blocks, suspensions, restrictions, security holds and the word filter. It lets <b>you</b> keep using the real app, to test it, while everyone else is locked out. Only give it to your own owner/admin accounts - never to normal users. Remove it from the same place.</div></div>';
       h += '<h2>Danger zone</h2><div class="box" style="border-color:#7a2a35"><h3>Log out everyone</h3><div class="sub">Every account on every device is signed out right now and must log in again.' + (j.globalLogoutAt ? ' Last done ' + when(new Date(j.globalLogoutAt).toISOString()) + '.' : '') + '</div><div class="acts"><button class="btn d" data-act="globallogout">Log out everyone</button></div></div>';
       view(h);
     }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
@@ -422,6 +493,170 @@
     }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
   }
 
+  /* ================= CREATOR PROGRAM ================= */
+  var METRICS = [['post_original', 'Post an original post'], ['follow_users', 'Follow people'], ['watch_post', 'Watch posts'], ['like_post', 'Like posts'], ['comment', 'Comment on posts'], ['send_message', 'Send a message'], ['open_app', 'Open the app'], ['set_photo', 'Set a profile photo'], ['set_bio', 'Write a bio'], ['set_interests', 'Pick interests'], ['watch_top', 'Watch a top creator']];
+  var ROUTES = [['home', 'Home feed'], ['compose', 'Create post'], ['friends', 'Friends / follow'], ['challenges', 'Challenges screen'], ['profile', 'My profile'], ['messages', 'Messages'], ['reels', 'Reels'], ['search', 'Search'], ['notifications', 'Notifications'], ['post', 'A specific post (top creator)']];
+  var CR_STATUS = [['pending', 'In progress'], ['qualified', 'Ready for review'], ['approved', 'Approved'], ['rejected', 'Rejected'], ['cancelled', 'Cancelled'], ['', 'All']];
+  var WHAT_TO_DO = {
+    bx: function (x) { return 'Needs ' + n(Math.max(0, x.need - x.value)) + ' more BX. Finish daily and weekly tasks.'; },
+    originals: function (x) { return 'Needs ' + Math.max(0, x.need - x.value) + ' more original post(s). Copied videos do not count.'; },
+    age: function (x) { return 'Account is too new. Wait ' + Math.max(0, x.need - x.value) + ' more day(s).'; },
+    hours: function (x) { return 'Needs ' + Math.max(0, Math.round((x.need - x.value) * 10) / 10) + ' more hours in the app.'; },
+    failed: function (x) { return 'Skipped too many daily tasks (' + x.value + '). Will be cancelled at ' + x.need + '.'; },
+    posts: function (x) { return 'Must post ' + Math.max(0, x.need - x.value) + ' more original post(s).'; },
+    country: function () { return 'Country is not on the eligible list. Add it in Eligible countries.'; },
+    following: function (x) { return 'Must follow ' + Math.max(0, x.need - x.value) + ' more people.'; },
+    engage: function () { return 'Has not liked or commented yet (optional).'; }
+  };
+  function critRow(x, prog) {
+    var what = !x.met && (WHAT_TO_DO[x.key] ? WHAT_TO_DO[x.key](x) : (x.hint || ''));
+    var pct = x.inverse ? (x.met ? 100 : 0) : Math.min(100, Math.round(((Number(x.value) || 0) / (x.need || 1)) * 100));
+    return '<div class="crit ' + (x.met ? '' : 'fade') + '"><span class="ic ' + (x.met ? 'ok' : 'mut') + '">' + (x.met ? '✔' : '○') + '</span><div style="flex:1"><div>' + esc(x.label) + (x.optional ? ' <span class="tag">optional</span>' : '') + '</div>' +
+      (prog && !x.inverse ? '<div class="pb ' + (x.met ? 'met' : '') + '"><i style="width:' + pct + '%"></i></div><div class="sub">' + esc(typeof x.value === 'number' ? n(x.value) : x.value) + ' / ' + esc(n(x.need)) + '</div>' : (x.value != null && !x.inverse ? '<div class="sub">' + esc(x.value) + '</div>' : '')) +
+      (what ? '<div class="why">' + esc(what) + '</div>' : '') + '</div></div>';
+  }
+  function vCrOverview() {
+    Promise.all([hq('/creator/overview'), hq('/creator/applications?status=qualified'), hq('/creator/leaderboard')]).then(function (R) {
+      var o = R[0], q = R[1].applications, lb = R[2].leaderboard;
+      var tot = o.challengesDone + o.challengesMissed, rate = tot ? Math.round(o.challengesDone / tot * 100) : 0;
+      var h = '<div class="hero">' + HK('Creators', n(o.creators)) + HK('In progress', n(o.pending)) + HK('Ready for review', n(o.qualified), 'met every rule', '', o.qualified ? 'up' : '') + HK('Approved', n(o.approved)) + HK('Rejected / cancelled', n(o.cancelled)) + HK('Task completion', rate + '%', n(o.challengesDone) + ' done, ' + n(o.challengesMissed) + ' missed') + HK('BX issued', n(o.bxIssued)) + '</div>';
+      h += '<div class="acts" style="margin-bottom:14px"><button class="btn p" data-act="cr-newtask">+ Create a task</button><button class="btn" data-act="cr-give">Give a task to one person</button><button class="btn" data-act="tab" data-tab="cr_apps">Review applications</button><button class="btn" data-act="tab" data-tab="cr_settings">Edit rules</button></div>';
+      h += '<div class="two">' + T('Ready for your review', [['Creator', function (r) { return esc(r.name || r.username) + ' <span class="mut">@' + esc(r.username) + '</span>'; }, '', 1], ['Country', 'country'], ['', function (r) { return '<button class="btn p s" data-act="cr-app" data-id="' + esc(r.id) + '" data-d="approve">Approve</button> <button class="btn d s" data-act="cr-app" data-id="' + esc(r.id) + '" data-d="reject">Reject</button>'; }, '', 1]], q) +
+        T('Top creators this week', [['#', function (r) { return lb.indexOf(r) + 1; }], ['Creator', function (r) { return '@' + r.username; }], ['BX', 'bx', 'n']], lb.slice(0, 8)) + '</div>';
+      view(h);
+    }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
+  }
+  function vCrApps() {
+    var st = S.crStatus == null ? 'pending' : S.crStatus;
+    hq('/creator/applications?status=' + st).then(function (j) {
+      var h = '<div class="chips">' + CR_STATUS.map(function (c) { return '<button data-act="cr-status" data-s="' + c[0] + '" class="' + (st === c[0] ? 'on' : '') + '">' + c[1] + '</button>'; }).join('') + '</div>';
+      if (!j.applications.length) h += '<div class="row mut">No applications here.</div>';
+      j.applications.forEach(function (a) {
+        var left = Math.ceil((a.windowEnd - Date.now()) / 86400000);
+        h += '<div class="row"><div class="rowtop"><div><div class="name">' + esc(a.name || a.username) + ' <span class="tag b">' + esc(a.status) + '</span>' + (a.extended ? '<span class="tag y">last-chance week</span>' : '') + '</div><div class="sub">@' + esc(a.username) + ' · ' + esc(a.email) + ' · ' + esc(a.country || 'no country') + ' · applied ' + when(new Date(a.appliedAt).toISOString()) + (a.status === 'pending' ? ' · ' + (left > 0 ? left + ' day(s) left' : 'window ended') : '') + '</div>' +
+          '<div class="sub">' + Object.keys(a.links || {}).map(function (k) { return esc(k) + ': <span>' + esc(a.links[k]) + '</span>'; }).join(' · ') + '</div></div>' +
+          '<div class="acts" style="margin:0">' + (a.status === 'pending' || a.status === 'qualified' ? '<button class="btn p s" data-act="cr-app" data-id="' + esc(a.id) + '" data-d="approve">Approve</button><button class="btn d s" data-act="cr-app" data-id="' + esc(a.id) + '" data-d="reject">Reject</button>' : '') + '<button class="btn s" data-act="user" data-id="' + esc(a.userId) + '">Open user</button></div></div>';
+        h += '<div class="two" style="margin-top:12px"><div><div class="lab" style="margin:0 0 4px">Entry rules when they applied</div>' + (a.entryCriteria && a.entryCriteria.length ? a.entryCriteria.map(function (x) { return critRow(x, false); }).join('') : '<div class="sub">not saved</div>') + '</div>' +
+          '<div><div class="lab" style="margin:0 0 4px">Monetization progress (' + (a.programAllMet ? 'all met' : 'faded = not met yet') + ')</div>' + a.program.map(function (x) { return critRow(x, true); }).join('') + '</div></div>';
+        if (a.cancelReason) h += '<div class="sub bad" style="margin-top:8px">Cancelled: ' + esc(a.cancelReason) + '</div>';
+        if (a.reviewerNote) h += '<div class="sub" style="margin-top:8px">Reviewer note: ' + esc(a.reviewerNote) + '</div>';
+        h += '</div>';
+      });
+      view(h);
+    }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
+  }
+  function vCrTasks() {
+    hq('/creator/templates').then(function (j) {
+      S.tpl = {}; j.templates.forEach(function (t) { S.tpl[t.id] = t; });
+      var h = '<div class="acts" style="margin:0 0 12px"><button class="btn p" data-act="cr-newtask">+ Create a task</button><button class="btn" data-act="cr-give">Give a task to one person</button></div><div class="sub" style="margin-bottom:10px">The system already makes tasks every day from these templates. "Drop now" pushes a task to every creator immediately and sends them a notification. Use {topic} or {creator} in a title to fill it in automatically.</div>';
+      ['daily', 'weekly'].forEach(function (k) {
+        var list = j.templates.filter(function (t) { return t.kind === k; });
+        h += '<h2>' + (k === 'daily' ? 'Daily tasks' : 'Weekly tasks') + ' (' + list.length + ')</h2>';
+        list.forEach(function (t) {
+          h += '<div class="row" style="' + (Number(t.active) ? '' : 'opacity:.55') + '"><div class="rowtop"><div><div class="name">' + esc(t.title) + (Number(t.active) ? '' : ' <span class="tag r">off</span>') + '</div><div class="sub">' + esc(t.description || '') + '</div><div class="sub">' +
+            '<span class="tag b">' + esc(t.metric) + ' × ' + n(t.target) + '</span><span class="tag g">+' + n(t.reward) + ' BX</span><span class="tag">opens: ' + esc(t.route) + '</span><span class="tag">' + (t.source === 'admin' ? 'made by you' : 'system') + '</span></div></div>' +
+            '<div class="acts" style="margin:0"><button class="btn p s" data-act="cr-drop" data-id="' + esc(t.id) + '">Drop now</button><button class="btn s" data-act="cr-edit" data-id="' + esc(t.id) + '">Edit</button>' + (Number(t.active) ? '<button class="btn d s" data-act="cr-tdel" data-id="' + esc(t.id) + '">Turn off</button>' : '<button class="btn s" data-act="cr-ton" data-id="' + esc(t.id) + '">Turn on</button>') + '</div></div></div>';
+        });
+      });
+      view(h);
+    }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
+  }
+  function taskForm(t) {
+    t = t || {};
+    form(t.id ? 'Edit task' : 'Create a task', 'It is added to the pool the system picks from. Use "Drop now" afterwards to send it to everyone straight away.', [
+      { name: 'kind', label: 'Type', type: 'select', options: [['daily', 'Daily (ends next day at noon)'], ['weekly', 'Weekly']], value: t.kind || 'daily' },
+      { name: 'title', label: 'Title', value: t.title || '', ph: 'e.g. Post something original today' },
+      { name: 'description', label: 'Short description', type: 'textarea', value: t.description || '' },
+      { name: 'metric', label: 'What the user must do', type: 'select', options: METRICS, value: t.metric || 'post_original' },
+      { name: 'target', label: 'How many times', type: 'number', value: t.target || 1 },
+      { name: 'reward', label: 'BX reward', type: 'number', value: t.reward == null ? 100 : t.reward },
+      { name: 'route', label: 'Where the "Go" button opens', type: 'select', options: ROUTES, value: t.route || 'home' },
+      { name: 'weight', label: 'How often the system picks it (1-10)', type: 'number', value: t.weight || 5 }
+    ], t.id ? 'Save' : 'Create task', function (v) {
+      hq('/creator/templates', 'POST', { id: t.id, kind: v.kind, title: v.title, description: v.description, metric: v.metric, target: Number(v.target), reward: Number(v.reward), route: v.route, weight: Number(v.weight), once: t.once, active: t.id ? Number(t.active) !== 0 : true }).then(function () { toast('Saved'); closeSheet(); render(); }).catch(fail);
+    });
+  }
+  function giveForm(pre) {
+    form('Give a task to one person', 'This creates a one-off task only for that person, and sends them a notification.', [
+      { name: 'user', label: 'Username or user id', value: pre || '' },
+      { name: 'kind', label: 'Type', type: 'select', options: [['daily', 'Daily'], ['weekly', 'Weekly']], value: 'daily' },
+      { name: 'title', label: 'Title' }, { name: 'description', label: 'Description', type: 'textarea' },
+      { name: 'metric', label: 'What they must do', type: 'select', options: METRICS, value: 'post_original' },
+      { name: 'target', label: 'How many times', type: 'number', value: 1 }, { name: 'reward', label: 'BX reward', type: 'number', value: 150 },
+      { name: 'route', label: 'Where the "Go" button opens', type: 'select', options: ROUTES, value: 'home' },
+      { name: 'hours', label: 'Time allowed (hours)', type: 'number', value: 24 }
+    ], 'Send task', function (v) { hq('/creator/give', 'POST', { user: v.user, kind: v.kind, title: v.title, description: v.description, metric: v.metric, target: Number(v.target), reward: Number(v.reward), route: v.route, hours: Number(v.hours) }).then(function (r) { toast('Sent to @' + r.username); closeSheet(); }).catch(fail); });
+  }
+  function vCrPeople() {
+    hq('/creator/performance').then(function (j) {
+      var q = (S.crq || '').toLowerCase(), list = j.people.filter(function (p) { return !q || (p.username + ' ' + p.name).toLowerCase().indexOf(q) >= 0; });
+      var h = '<div class="bar"><input id="crq" placeholder="Search a creator" value="' + esc(S.crq || '') + '"><button class="btn p" data-act="cr-search">Search</button></div><div class="mut" style="margin-bottom:8px">' + list.length + ' creator(s) with tasks. Best performers first.</div>';
+      h += '<div class="box"><table><tr><th>Creator</th><th class="n">Done</th><th class="n">Missed</th><th class="n">Excused</th><th class="n">Open</th><th>Completion</th><th class="n">BX</th><th>Last done</th><th></th></tr>';
+      if (!list.length) h += '<tr><td colspan="9" class="mut">no data yet</td></tr>';
+      list.forEach(function (p) {
+        h += '<tr><td><b>' + esc(p.name || p.username) + '</b><div class="sub">@' + esc(p.username) + '</div></td><td class="n ok">' + p.done + '</td><td class="n ' + (p.missed ? 'bad' : '') + '">' + p.missed + '</td><td class="n">' + p.excused + '</td><td class="n">' + p.open + '</td><td style="min-width:110px">' + (p.rate == null ? '<span class="mut">-</span>' : '<div class="pb ' + (p.rate >= 70 ? 'met' : '') + '"><i style="width:' + p.rate + '%"></i></div><span class="sub">' + p.rate + '%</span>') + '</td><td class="n">' + n(p.bxLifetime) + '</td><td>' + (p.lastDone ? when(new Date(p.lastDone).toISOString()) : 'never') + '</td>' +
+          '<td><div class="acts" style="margin:0"><button class="btn s" data-act="cr-user-misses" data-id="' + esc(p.userId) + '">Skipped</button><button class="btn s" data-act="cr-give" data-u="' + esc(p.username) + '">Task</button><button class="btn s" data-act="cr-bx" data-id="' + esc(p.userId) + '" data-u="' + esc(p.username) + '">BX</button></div></td></tr>';
+      });
+      view(h + '</table></div>');
+    }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
+  }
+  function vCrBoard() {
+    var sc = S.crScope || 'week';
+    hq('/creator/leaderboard?scope=' + (sc === 'all' ? 'all' : 'week')).then(function (j) {
+      var h = '<div class="chips"><button data-act="cr-scope" data-s="week" class="' + (sc === 'week' ? 'on' : '') + '">This week</button><button data-act="cr-scope" data-s="all" class="' + (sc === 'all' ? 'on' : '') + '">All time</button></div>';
+      var med = ['🥇', '🥈', '🥉'];
+      h += '<div class="box"><table><tr><th>Rank</th><th>Creator</th><th>BX</th><th></th></tr>';
+      var mx = Math.max.apply(null, j.leaderboard.map(function (r) { return Number(r.bx) || 0; }).concat([1]));
+      if (!j.leaderboard.length) h += '<tr><td colspan="4" class="mut">no BX earned yet</td></tr>';
+      j.leaderboard.forEach(function (r, i) { h += '<tr><td>' + (med[i] || (i + 1)) + '</td><td><b>' + esc(r.first_name || r.username) + '</b> <span class="sub">@' + esc(r.username) + '</span></td><td style="min-width:200px"><div class="pb"><i style="width:' + (Number(r.bx) / mx * 100) + '%"></i></div><b>' + n(r.bx) + '</b></td><td><button class="btn s" data-act="cr-bx" data-id="' + esc(r.user_id) + '" data-u="' + esc(r.username) + '">Adjust BX</button></td></tr>'; });
+      view(h + '</table></div>');
+    }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
+  }
+  function vCrMisses() {
+    var uid = S.crUser || '';
+    hq('/creator/misses' + (uid ? '?userId=' + encodeURIComponent(uid) : '')).then(function (j) {
+      var f = S.crMf || 'open';
+      var list = j.misses.filter(function (m) { return f === 'all' || (f === 'open' ? !m.admin_decision : m.admin_decision === f); });
+      var h = '<div class="chips">' + [['open', 'Waiting for you'], ['excused', 'Approved (excused)'], ['declined', 'Declined'], ['all', 'All']].map(function (c) { return '<button data-act="cr-mf" data-f="' + c[0] + '" class="' + (f === c[0] ? 'on' : '') + '">' + c[1] + '</button>'; }).join('') + (uid ? '<button data-act="cr-user-misses" data-id="">Showing one user - show everyone</button>' : '') + '</div>';
+      h += '<div class="sub" style="margin-bottom:10px"><b>Approve</b> = excuse it: it will NOT count against the person\'s 5-skipped limit. <b>Decline</b> = it stays counted.</div>';
+      if (!list.length) h += '<div class="row mut">Nothing here.</div>';
+      list.forEach(function (m) {
+        h += '<div class="row"><div class="rowtop"><div><div class="name">' + esc(m.title) + '</div><div class="sub">@' + esc(m.username) + ' · ' + esc(m.kind) + ' · did ' + m.progress + ' of ' + m.target + ' · deadline ' + new Date(Number(m.deadline)).toLocaleString() + '</div>' +
+          (m.admin_decision ? '<span class="tag ' + (m.admin_decision === 'excused' ? 'g' : 'r') + '">' + esc(m.admin_decision) + '</span>' : '<span class="tag y">waiting</span>') + (m.admin_note ? '<span class="sub"> ' + esc(m.admin_note) + '</span>' : '') + '</div>' +
+          '<div class="acts" style="margin:0"><button class="btn p s" data-act="cr-miss" data-id="' + esc(m.id) + '" data-d="approve">Approve</button><button class="btn d s" data-act="cr-miss" data-id="' + esc(m.id) + '" data-d="decline">Decline</button></div></div></div>';
+      });
+      view(h);
+    }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
+  }
+  function vCrCountries() {
+    hq('/creator/countries').then(function (j) {
+      S.crc = {}; j.eligible.forEach(function (c) { S.crc[c] = 1; }); S.crAll = j.all.length ? j.all : j.eligible;
+      var h = '<div class="box"><div class="sub">Only people whose country is ticked can apply to become a creator. The list of all countries comes from the world country list.</div><div class="bar" style="margin-top:10px"><input id="ccq" placeholder="Search a country"><button class="btn" data-act="cr-call">Select all shown</button><button class="btn" data-act="cr-cnone">Clear all shown</button><button class="btn p" data-act="cr-csave">Save</button></div><div class="mut" id="ccn" style="margin-bottom:8px"></div><div class="cgrid" id="ccgrid"></div></div>';
+      view(h); drawCountries();
+    }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
+  }
+  function drawCountries() {
+    var g = document.getElementById('ccgrid'); if (!g) return;
+    var q = (document.getElementById('ccq') || { value: '' }).value.toLowerCase();
+    g.innerHTML = S.crAll.filter(function (c) { return !q || c.toLowerCase().indexOf(q) >= 0; }).map(function (c) { return '<label><input type="checkbox" data-c="' + esc(c) + '"' + (S.crc[c] ? ' checked' : '') + '>' + esc(c) + '</label>'; }).join('');
+    var cnt = Object.keys(S.crc).filter(function (k) { return S.crc[k]; }).length; var el = document.getElementById('ccn'); if (el) el.textContent = cnt + ' country(ies) selected';
+  }
+  var CFG_LABELS = [
+    ['Monetization targets', [['bx_target', 'BX to earn'], ['window_days', 'Days to do it'], ['extra_days', 'Last-chance extra days'], ['min_originals', 'Original posts needed'], ['min_account_days', 'Account age (days)'], ['min_online_hours', 'Hours in the app'], ['max_failed_daily', 'Skipped daily tasks that cancel']]],
+    ['To apply (entry rules)', [['apply_min_account_days', 'Account age (days)'], ['apply_min_posts', 'Original posts'], ['apply_min_following', 'People followed']]],
+    ['Daily and weekly tasks', [['daily_count', 'Daily tasks per day'], ['weekly_count', 'Weekly tasks per week'], ['deadline_hour', 'Deadline hour (0-23, local)'], ['tz_offset_min', 'Time zone offset (minutes from UTC)']]],
+    ['Bonuses', [['perfect_day_bonus', 'Perfect day bonus (BX)'], ['first_finish_bonus', 'First finisher bonus (BX)']]]
+  ];
+  function vCrSettings() {
+    hq('/creator/config').then(function (j) {
+      var h = '<div class="sub" style="margin-bottom:10px">Changes apply to everyone straight away. People who already applied keep the window they started with.</div><div class="two">';
+      CFG_LABELS.forEach(function (g) {
+        h += '<div class="box"><h3>' + g[0] + '</h3>' + g[1].map(function (f) { return '<div class="lab">' + f[1] + ' <span class="mut">(default ' + esc(j.defaults[f[0]]) + ')</span></div><input data-cfg="' + f[0] + '" type="number" value="' + esc(j.config[f[0]]) + '">'; }).join('') + '</div>';
+      });
+      view(h + '</div><div class="acts"><button class="btn p" data-act="cr-cfgsave">Save rules</button></div>');
+    }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
+  }
+
   /* ---------------- clicks ---------------- */
   document.addEventListener('click', function (ev) {
     var el = ev.target.closest('[data-act]'); if (!el) { if (ev.target === modal) closeSheet(); return; }
@@ -433,6 +668,24 @@
     if (act === 'submit') { if (formCb) formCb(); return; }
     if (act === 'tab') { S.tab = el.getAttribute('data-tab'); return render(); }
     if (act === 'refresh') return render();
+    if (act === 'ovtab') { S.ov = el.getAttribute('data-t'); return render(); }
+    if (act === 'cr-status') { S.crStatus = el.getAttribute('data-s'); return render(); }
+    if (act === 'cr-scope') { S.crScope = el.getAttribute('data-s'); return render(); }
+    if (act === 'cr-mf') { S.crMf = el.getAttribute('data-f'); return render(); }
+    if (act === 'cr-user-misses') { S.crUser = id || ''; S.crMf = 'all'; S.tab = 'cr_misses'; return shell(); }
+    if (act === 'cr-search') { S.crq = document.getElementById('crq').value; return render(); }
+    if (act === 'cr-newtask') return taskForm();
+    if (act === 'cr-edit') return taskForm(S.tpl && S.tpl[id]);
+    if (act === 'cr-give') return giveForm(el.getAttribute('data-u'));
+    if (act === 'cr-drop') return confirmBox('Drop this task to every creator now?', 'Each creator gets it in their list and a notification right away.', 'Drop now', function () { hq('/creator/templates/' + id + '/drop', 'POST', {}).then(function (r) { toast('Delivered to ' + r.delivered + ' creator(s)'); closeSheet(); }).catch(fail); });
+    if (act === 'cr-tdel') return hq('/creator/templates/' + id + '/delete', 'POST', {}).then(function () { toast('Turned off'); render(); }).catch(fail);
+    if (act === 'cr-ton') { var t0 = S.tpl && S.tpl[id]; if (!t0) return; return hq('/creator/templates', 'POST', { id: id, kind: t0.kind, title: t0.title, description: t0.description, metric: t0.metric, target: t0.target, reward: t0.reward, route: t0.route, weight: t0.weight, once: t0.once, active: true }).then(function () { toast('Turned on'); render(); }).catch(fail); }
+    if (act === 'cr-app') { var dec = el.getAttribute('data-d'); return form(dec === 'approve' ? 'Approve this creator?' : 'Reject this application?', dec === 'approve' ? 'Monetization is switched on and they get a notification.' : 'They get a notification with your reason and can apply again.', [{ name: 'note', label: dec === 'approve' ? 'Note (optional)' : 'Reason shown to the user', type: 'textarea' }], dec === 'approve' ? 'Approve' : 'Reject', function (v) { hq('/creator/applications/' + id + '/decision', 'POST', { decision: dec, note: v.note }).then(function () { toast('Done'); closeSheet(); render(); }).catch(fail); }, dec !== 'approve'); }
+    if (act === 'cr-miss') return hq('/creator/misses/' + id, 'POST', { decision: el.getAttribute('data-d') }).then(function (r) { toast(r.decision === 'excused' ? 'Excused - does not count against them' : 'Declined - still counts'); render(); }).catch(fail);
+    if (act === 'cr-bx') { var uu = el.getAttribute('data-u'); return form('Adjust BX for @' + uu, 'Use a negative number to remove BX.', [{ name: 'amount', label: 'Amount', type: 'number' }, { name: 'reason', label: 'Reason' }], 'Apply', function (v) { hq('/creator/bx', 'POST', { userId: id, amount: Number(v.amount), reason: v.reason }).then(function (r) { toast('Balance now ' + n(r.wallet.balance)); closeSheet(); render(); }).catch(fail); }); }
+    if (act === 'cr-call' || act === 'cr-cnone') { var q = (document.getElementById('ccq') || { value: '' }).value.toLowerCase(); S.crAll.forEach(function (c) { if (!q || c.toLowerCase().indexOf(q) >= 0) { if (act === 'cr-call') S.crc[c] = 1; else delete S.crc[c]; } }); return drawCountries(); }
+    if (act === 'cr-csave') return hq('/creator/countries', 'POST', { countries: Object.keys(S.crc).filter(function (k) { return S.crc[k]; }) }).then(function (r) { toast(r.eligible.length + ' countries saved'); }).catch(fail);
+    if (act === 'cr-cfgsave') { var body = {}; document.querySelectorAll('[data-cfg]').forEach(function (i) { body[i.getAttribute('data-cfg')] = Number(i.value); }); return hq('/creator/config', 'POST', body).then(function () { toast('Rules saved'); }).catch(fail); }
     if (act === 'user') return openUser(id);
     if (act.indexOf('u-') === 0) return userAct(act, id, el);
     if (act.indexOf('p-') === 0) return postAct(act, id);
@@ -454,8 +707,8 @@
     if (act === 'org-invite') return form('Invite a member', '', [{ name: 'username', label: 'Username' }, { name: 'role', label: 'Role', type: 'select', options: [['contributor', 'Contributor'], ['editor', 'Editor'], ['admin', 'Admin']], value: 'contributor' }], 'Invite', function (v) { ctl('/organizations/' + id + '/invite', 'POST', v).then(function () { toast('Invited'); closeSheet(); }).catch(fail); });
     if (act === 'org-del') return confirmBox('Delete ' + el.getAttribute('data-name') + '?', 'This removes the organization.', 'Delete', function () { ctl('/organizations/' + id, 'DELETE').then(function () { toast('Deleted'); closeSheet(); render(); }).catch(fail); }, true);
     if (act === 'preset') return confirmBox('Apply ' + el.getAttribute('data-n') + ' mode?', 'This changes many switches at once.', 'Apply', function () { hq('/preset/' + el.getAttribute('data-n'), 'POST', {}).then(function () { toast('Applied'); closeSheet(); render(); }).catch(fail); });
-    if (act === 'banner') return hq('/banner', 'POST', { text: document.getElementById('bn').value, duration: '24hours' }).then(function () { toast('Banner is live for 24 hours'); }).catch(fail);
-    if (act === 'banner-off') return hq('/banner', 'POST', { text: '' }).then(function () { toast('Banner removed'); }).catch(fail);
+    if (act === 'banner') return hq('/banner', 'POST', { text: document.getElementById('bn').value, duration: document.getElementById('bd').value }).then(function () { toast('Banner is live'); render(); }).catch(fail);
+    if (act === 'banner-off') return hq('/banner', 'POST', { text: '' }).then(function () { toast('Banner removed'); render(); }).catch(fail);
     if (act === 'sus-act') return hq('/suspicious/' + id + '/action', 'POST', { action: el.getAttribute('data-a') }).then(function (r) { toast(r.note || 'Done'); render(); }).catch(fail);
     if (act === 'sus-scan') return hq('/suspicious/scan', 'POST', {}).then(function () { toast('Scan finished'); render(); }).catch(fail);
     if (act === 'c-del') return hq('/comments/' + id + '/delete', 'POST', {}).then(function () { toast('Comment deleted'); render(); }).catch(fail);
@@ -472,13 +725,17 @@
     if (act === 'delword2') return hq('/banned-words/remove', 'POST', { word: el.getAttribute('data-w') }).then(function () { toast('Removed'); render(); }).catch(fail);
     if (act === 'flag') return hq('/switches/' + el.getAttribute('data-key'), 'POST', { value: el.getAttribute('data-val') }).then(function () { toast('Saved'); render(); }).catch(fail);
     if (act === 'maint') { var on = el.getAttribute('data-on') === '1'; return confirmBox(on ? 'Turn maintenance ON?' : 'Turn maintenance OFF?', on ? 'Every user is locked out of the app until you turn it off.' : 'The app opens for everyone again.', on ? 'Turn ON' : 'Turn OFF', function () { hq('/maintenance', 'POST', { on: on, message: document.getElementById('mm') ? document.getElementById('mm').value : undefined }).then(function () { toast(on ? 'Maintenance ON' : 'Maintenance OFF'); closeSheet(); render(); }).catch(fail); }, on); }
-    if (act === 'minver') return hq('/min-version', 'POST', { version: Number(document.getElementById('mv').value) }).then(function () { toast('Saved'); }).catch(fail);
+    if (act === 'minver0') return hq('/min-version', 'POST', { version: 0 }).then(function () { toast('Force update is off'); render(); }).catch(fail);
+    if (act === 'minver') return hq('/min-version', 'POST', { version: Number(document.getElementById('mv').value) }).then(function () { toast('Saved - older apps must update'); render(); }).catch(fail);
     if (act === 'globallogout') return form('Log out everyone', 'Type LOGOUT EVERYONE to confirm.', [{ name: 'confirm', label: 'Confirmation' }], 'Log everyone out', function (v) { hq('/global-logout', 'POST', { confirm: v.confirm }).then(function () { toast('Everyone logged out'); closeSheet(); render(); }).catch(fail); }, true);
   });
   document.addEventListener('change', function (ev) {
+    if (ev.target.getAttribute && ev.target.getAttribute('data-c') && S.crc) { if (ev.target.checked) S.crc[ev.target.getAttribute('data-c')] = 1; else delete S.crc[ev.target.getAttribute('data-c')]; var el2 = document.getElementById('ccn'); if (el2) el2.textContent = Object.keys(S.crc).length + ' country(ies) selected'; }
     if (ev.target.id === 'ba') { var c = document.getElementById('bc'); if (c) c.style.display = ev.target.value === 'country' ? 'block' : 'none'; }
   });
+  document.addEventListener('input', function (ev) { if (ev.target.id === 'ccq') drawCountries(); });
   document.addEventListener('keydown', function (ev) {
+    if (ev.target.id === 'crq' && ev.key === 'Enter') { S.crq = ev.target.value; render(); }
     if (ev.key !== 'Enter') return;
     if (ev.target.id === 'uq') document.querySelector('[data-act="usearch"]').click();
     if (ev.target.id === 'pq') document.querySelector('[data-act="psearch"]').click();

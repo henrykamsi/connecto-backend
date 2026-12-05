@@ -163,16 +163,17 @@ const RESTRICT_TEXT = {
 };
 /* feature switch -> what it turns off (a switch set to "false" blocks it) */
 const SWITCHES = [
-  ["posting_enabled", "POST", /^\/posts$/, "Posting is paused right now."],
-  ["stories_enabled", "POST", /^\/stories/, "Stories are paused right now."],
-  ["comments_enabled", "POST", /^\/posts\/:id\/comments?$/, "Commenting is paused right now."],
-  ["reactions_enabled", "POST", /^\/posts\/:id\/(react|reaction|reactions|like)/, "Reactions are paused right now."],
-  ["follows_enabled", "POST", /\/follow$/, "Following is paused right now."],
-  ["reels_enabled", "GET", /^\/reels/, "Reels are paused right now."],
-  ["search_enabled", "GET", /^\/search/, "Search is paused right now."],
-  ["feed_enabled", "GET", /^\/feed/, "The feed is paused right now."],
-  ["chat_enabled", "POST", /\/messages$/, "Chat is paused right now."],
-  ["calls_enabled", "*", /^\/calls/, "Calls are paused right now."]
+  /* matched by KEYWORD anywhere in the path, so it works whatever the app calls the route */
+  ["posting_enabled", ["POST", "PUT"], /^\/(posts|post|feed\/post|content\/posts?)(\/create|\/new|\/publish)?$/, "Posting is paused right now."],
+  ["stories_enabled", ["POST", "PUT"], /^\/stor(y|ies)(\/|$)/, "Stories are paused right now."],
+  ["comments_enabled", ["POST", "PUT"], /\/comments?(\/|$)/, "Commenting is paused right now."],
+  ["reactions_enabled", ["POST", "PUT", "DELETE"], /\/(react|reacts|reaction|reactions|like|likes|unlike)(\/|$)/, "Reactions are paused right now."],
+  ["follows_enabled", ["POST", "PUT", "DELETE"], /\/(follow|follows|unfollow|following|friends?\/request)(\/|$)/, "Following is paused right now."],
+  ["reels_enabled", ["GET"], /^\/reels?(\/|$)/, "Reels are paused right now."],
+  ["search_enabled", ["GET", "POST"], /^\/search(\/|$)/, "Search is paused right now."],
+  ["feed_enabled", ["GET"], /^\/feed(\/|$)/, "The feed is paused right now."],
+  ["chat_enabled", ["POST", "PUT"], /^\/(chat|chats|messages?|conversations?|dm)(\/|$)/, "Chat is paused right now."],
+  ["calls_enabled", ["*"], /^\/(calls?|agora|rtc)(\/|$)/, "Calls are paused right now."]
 ];
 const SAFE_WRITE = /^\/(auth|security|account|system|track|presence|notifications|device|devices|2fa|twofa)(\/|$)/;
 const HOLD_OK = /^\/(security\/hold|account\/status|auth\/logout|system\/status|notifications|track|presence)/;
@@ -212,10 +213,16 @@ async function guard(req, res, next) {
       if (f.read_only_mode === "true" && method !== "GET" && method !== "HEAD" && !SAFE_WRITE.test(path)) {
         return sendErr(res, 503, "FEATURE_DISABLED", { message: "Connecto is in read-only mode right now. You can browse, but not post or send." });
       }
-      for (const [flag, m, re, msg] of SWITCHES) {
-        if (f[flag] === "false" && (m === "*" || m === method) && re.test(path)) return sendErr(res, 503, "FEATURE_DISABLED", { message: msg });
+      for (const [flag, ms, re, msg] of SWITCHES) {
+        if (f[flag] === "false" && (ms.includes("*") || ms.includes(method)) && re.test(path)) return sendErr(res, 503, "FEATURE_DISABLED", { message: msg, feature: flag });
       }
-      if (f.image_upload_enabled === "false" && f.video_upload_enabled === "false" && method === "POST" && /^\/media/.test(path)) {
+      /* force update: apps that tell us their version and are older than the minimum are told to update */
+      const minV = num(await getMeta("min_app_version"));
+      const appV = num(req.headers["x-app-version"]);
+      if (minV > 0 && appV > 0 && appV < minV && !SAFE_WRITE.test(path)) {
+        return sendErr(res, 426, "UPDATE_REQUIRED", { message: "Please update Connecto to keep using it.", minAppVersion: minV });
+      }
+      if (f.image_upload_enabled === "false" && f.video_upload_enabled === "false" && method === "POST" && /^\/(media|upload|uploads)(\/|$)/.test(path)) {
         return sendErr(res, 503, "FEATURE_DISABLED", { message: "Uploads are paused right now." });
       }
       if (sec) {

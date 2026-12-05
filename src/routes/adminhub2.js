@@ -92,7 +92,8 @@ module.exports = function (router, H) {
         banner: await banner(),
         signupEnabled: f.signup_enabled !== "false", loginEnabled: f.login_enabled !== "false",
         chatEnabled: f.chat_enabled !== "false", callsEnabled: f.calls_enabled !== "false", feedEnabled: f.feed_enabled !== "false",
-        readOnly: f.read_only_mode === "true"
+        readOnly: f.read_only_mode === "true",
+        switches: f
       });
     } catch (e) { res.json({ success: true, maintenance: false }); }
   });
@@ -112,7 +113,8 @@ module.exports = function (router, H) {
         hold: st.hold ? { reason: st.hold.reason } : null,
         restrictions: Array.from(st.restr.entries()).map(([key, expires_at]) => ({ key, expires_at })),
         banner: await banner(), readOnly: f.read_only_mode === "true",
-        minAppVersion: num(await getMeta("min_app_version"))
+        minAppVersion: num(await getMeta("min_app_version")),
+        switches: f
       });
     } catch (e) { res.status(500).json({ success: false, error: e.message }); }
   });
