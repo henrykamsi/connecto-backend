@@ -303,7 +303,13 @@ async function guard(req, res, next) {
         }
       }
     }
-  } catch (e) { /* enforcement must never take the app down */ }
+  } catch (e) {
+    /* enforcement must never take the app down, but it must never fail silently either */
+    try {
+      console.error("[HQ-GUARD] error:", e && e.stack ? e.stack.split("\n").slice(0, 3).join(" | ") : e);
+      global.__hqGuardErrors = (global.__hqGuardErrors || []).concat([{ at: nowIso(), path: (req.originalUrl || "").slice(0, 80), error: String(e && e.message || e).slice(0, 200) }]).slice(-20);
+    } catch (e2) { /* ignore */ }
+  }
   next();
 }
 

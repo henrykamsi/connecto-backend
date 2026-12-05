@@ -69,7 +69,7 @@
   }
 
   /* ---------------- shell ---------------- */
-  var TABS = [['overview', 'Overview'], ['users', 'Users'], ['posts', 'Posts'], ['suspicious', 'Suspicious'], ['reports', 'Reports'], ['comments', 'Comments'], ['messages', 'Messages'], ['safety', 'Safety'], ['geo', 'Locations'], ['credentials', 'Credentials'], ['switches', 'Switches'], ['live', 'Live'], ['orgs', 'Organizations'], ['audit', 'Audit']];
+  var TABS = [['overview', 'Overview'], ['health', 'System check'], ['users', 'Users'], ['posts', 'Posts'], ['suspicious', 'Suspicious'], ['reports', 'Reports'], ['comments', 'Comments'], ['messages', 'Messages'], ['safety', 'Safety'], ['geo', 'Locations'], ['credentials', 'Credentials'], ['switches', 'Switches'], ['live', 'Live'], ['orgs', 'Organizations'], ['audit', 'Audit']];
   function shell() {
     app.innerHTML = '<header><div class="top"><div class="brand">Connecto <i>HQ</i></div><div><span class="mut" style="font-size:12px">' + esc(S.admin ? S.admin.email : '') + '</span> <button class="btn s" data-act="logout">Sign out</button></div></div><div class="nav">' +
       TABS.map(function (t) { return '<button data-act="tab" data-tab="' + t[0] + '" class="' + (S.tab === t[0] ? 'on' : '') + '">' + t[1] + '</button>'; }).join('') + '</div></header><main id="view"><div class="mut">Loading...</div></main>';
@@ -80,7 +80,7 @@
     var t = S.tab;
     document.querySelectorAll('.nav button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-tab') === t); });
     view('<div class="mut">Loading...</div>');
-    ({ overview: vOverview, users: vUsers, posts: vPosts, reports: vReports, messages: vMessages, safety: vSafety, orgs: vOrgs, switches: vSwitches, audit: vAudit, suspicious: vSuspicious, comments: vComments, geo: vGeo, credentials: vCreds, live: vLive })[t]();
+    ({ overview: vOverview, users: vUsers, posts: vPosts, reports: vReports, messages: vMessages, safety: vSafety, orgs: vOrgs, switches: vSwitches, audit: vAudit, health: vHealth, suspicious: vSuspicious, comments: vComments, geo: vGeo, credentials: vCreds, live: vLive })[t]();
   }
 
   /* ---------------- overview ---------------- */
@@ -154,12 +154,19 @@
       if (X.isCeo) tags += '<span class="tag g">CEO bypass</span>';
       if ((X.strikes || []).length) tags += '<span class="tag y">' + X.strikes.length + ' strike(s)</span>';
       h += '<div style="margin-top:8px">' + tags + '</div>';
+      var undo = '';
+      if (j.block) undo += '<div class="undo"><div><b>Blocked</b><div class="sub">' + (j.block.expires_at ? 'until ' + new Date(j.block.expires_at).toLocaleString() : 'permanently') + (j.block.reason ? ' · ' + esc(j.block.reason) : '') + '</div></div><button class="btn p s" data-act="u-unblock" data-id="' + esc(u.id) + '">Unblock</button></div>';
+      if (j.suspension) undo += '<div class="undo"><div><b>Suspended</b><div class="sub">' + (j.suspension.expires_at ? 'until ' + new Date(j.suspension.expires_at).toLocaleString() : 'no end date') + (j.suspension.reason ? ' · ' + esc(j.suspension.reason) : '') + '</div></div><button class="btn p s" data-act="u-unsuspend" data-id="' + esc(u.id) + '">Unsuspend</button></div>';
+      if ((X.restrictions || []).length) undo += '<div class="undo"><div><b>Restricted</b><div class="sub">' + X.restrictions.map(function (r) { return esc(r.key.replace(/_/g, ' ')); }).join(', ') + '</div></div><button class="btn p s" data-act="u-unrestrict" data-id="' + esc(u.id) + '">Remove all restrictions</button></div>';
+      if (X.hold) undo += '<div class="undo"><div><b>App locked</b><div class="sub">' + esc(X.hold.reason || 'verification required') + '</div></div><button class="btn p s" data-act="u-holdlift" data-id="' + esc(u.id) + '">Unlock app</button></div>';
+      if ((X.bannedDevices || []).length) undo += '<div class="undo"><div><b>' + X.bannedDevices.length + ' device(s) banned</b><div class="sub">These phones cannot use Connecto at all.</div></div><button class="btn p s" data-act="u-unbandev" data-id="' + esc(u.id) + '">Unban devices</button></div>';
+      if (undo) h += '<h2>Undo</h2>' + undo;
       if (X.geo) { var ipg = (X.geo.ip || [])[0], ty = X.geo.typed || {}; h += '<div class="sub" style="margin-top:8px"><b>IP location</b> (from the network): ' + esc(ipg ? [ipg.city, ipg.region, ipg.country].filter(Boolean).join(', ') + ' · ' + ipg.ip : 'not captured yet') + '<br><b>Profile location</b> (typed by the user): ' + esc([ty.city, ty.state, ty.country].filter(Boolean).join(', ') || ty.text || 'not given') + '</div>'; }
       var a = 'data-id="' + esc(u.id) + '"';
       h += '<div class="acts">' +
         '<button class="btn d s" data-act="u-block" ' + a + '>Block</button><button class="btn d s" data-act="u-suspend" ' + a + '>Suspend</button><button class="btn s" data-act="u-restrict" ' + a + '>Restrict...</button>' +
         '<button class="btn s" data-act="u-warn" ' + a + '>Policy violation / warn</button><button class="btn s" data-act="u-hold" ' + a + '>Lock app until verified</button>' + (X.hold ? '<button class="btn p s" data-act="u-holdlift" ' + a + '>Unlock app</button>' : '') + '<button class="btn s" data-act="u-ceo" data-on="' + (X.isCeo ? 0 : 1) + '" ' + a + '>' + (X.isCeo ? 'Remove CEO bypass' : 'Make CEO (bypass)') + '</button><button class="btn d s" data-act="u-bandev" ' + a + '>Ban their devices</button>' +
-        ((j.block || j.suspension || j.restriction || (X.restrictions || []).length) ? '<button class="btn p s" data-act="u-lift" ' + a + '>Lift all</button>' : '') +
+        (X.strikes && X.strikes.length ? '<button class="btn s" data-act="u-strikes0" ' + a + '>Clear strikes</button>' : '') +
         '<button class="btn s" data-act="u-logout" ' + a + '>Log out user</button><button class="btn s" data-act="u-logout2" ' + a + '>Log out + forget devices</button>' +
         '<button class="btn s" data-act="u-verify" data-on="' + (u.is_verified ? 0 : 1) + '" ' + a + '>' + (u.is_verified ? 'Remove verified' : 'Verify') + '</button>' +
         '<button class="btn s" data-act="u-2fa" ' + a + '>Reset 2FA</button><button class="btn s" data-act="u-reset" ' + a + '>Send password reset email</button><button class="btn s" data-act="u-email" ' + a + '>Change email</button>' +
@@ -182,6 +189,12 @@
     else if (act === 'u-holdlift') hq('/users/' + id + '/hold-lift', 'POST', {}).then(done('Unlocked')).catch(fail);
     else if (act === 'u-ceo') hq('/users/' + id + '/ceo', 'POST', { on: el.getAttribute('data-on') === '1' }).then(done('Saved')).catch(fail);
     else if (act === 'u-bandev') confirmBox('Ban all devices of this user?', 'Those phones can no longer use Connecto at all, even with another account.', 'Ban devices', function () { hq('/users/' + id + '/ban-device', 'POST', {}).then(function (r) { toast('Banned ' + r.banned + ' device(s)'); closeSheet(); }).catch(fail); }, true);
+    else if (act === 'u-unblock') hq('/users/' + id + '/lift', 'POST', { kind: 'block' }).then(done('Unblocked. They can log in again')).catch(fail);
+    else if (act === 'u-unsuspend') hq('/users/' + id + '/lift', 'POST', { kind: 'suspend' }).then(done('Suspension removed')).catch(fail);
+    else if (act === 'u-unrestrict') hq('/users/' + id + '/lift', 'POST', { kind: 'restrict' }).then(done('Restrictions removed')).catch(fail);
+    else if (act === 'u-unbandev') hq('/devices/unban', 'POST', { id: id }).then(done('Devices unbanned')).catch(fail);
+    else if (act === 'u-strikes0') hq('/users/' + id + '/strikes-clear', 'POST', {}).then(done('Strikes cleared')).catch(fail);
+    else if (act === 'health-run') vHealth();
     else if (act === 'u-lift') confirmBox('Lift block, suspension and restrictions?', 'The user can use the app again.', 'Lift all', function () { hq('/users/' + id + '/lift', 'POST', { kind: 'all' }).then(done('Lifted')).catch(fail); });
     else if (act === 'u-logout') confirmBox('Log this user out?', 'All their devices are signed out right away.', 'Log out', function () { hq('/users/' + id + '/force-logout', 'POST', {}).then(done('User logged out')).catch(fail); });
     else if (act === 'u-logout2') confirmBox('Log out and forget devices?', 'They are signed out everywhere and every trusted device is removed, so they must approve new logins again.', 'Do it', function () { hq('/users/' + id + '/force-logout', 'POST', { forgetDevices: true }).then(done('Done')).catch(fail); }, true);
@@ -271,9 +284,9 @@
 
   /* ---------------- safety ---------------- */
   function vSafety() {
-    Promise.all([hq('/banned-words').catch(function () { return { words: [] }; }), hq('/moderation')]).then(function (r) {
-      var words = r[0].words || [], m = r[1];
-      var h = '<div class="box"><h3>Banned words (hate speech, abuse)</h3><div class="sub">These are refused when posting or commenting, and hidden (shown as *****) everywhere old text appears: feed, search, comments, profiles. Cheating works too: f*** matches the full word, and 1d10t, i.d.i.o.t are caught. Add several with commas.</div><div class="bar" style="margin-top:8px"><input id="bw" placeholder="Add words or phrases, separated by commas"><button class="btn p" data-act="addword">Add</button></div>' +
+    Promise.all([hq('/banned-words').catch(function () { return { words: [] }; }), hq('/moderation'), hq('/banned-devices').catch(function () { return { items: [] }; })]).then(function (r) {
+      var words = r[0].words || [], m = r[1], bd = (r[2] && r[2].items) || [];
+      var h = '<h2>Banned devices</h2><div class="box" style="margin-bottom:14px">' + (bd.length ? bd.map(function (d) { return '<div class="undo"><div><b>' + esc(d.username ? '@' + d.username : 'device') + '</b><div class="sub">' + esc(String(d.device_id).slice(0, 18)) + '... · ' + esc(d.reason || '') + ' · ' + when(d.created_at) + '</div></div><button class="btn p s" data-act="u-unbandev" data-id="' + esc(d.user_id || d.device_id) + '">Unban</button></div>'; }).join('') : '<div class="sub">No banned devices.</div>') + '</div><div class="box"><h3>Banned words (hate speech, abuse)</h3><div class="sub">These are refused when posting or commenting, and hidden (shown as *****) everywhere old text appears: feed, search, comments, profiles. Cheating works too: f*** matches the full word, and 1d10t, i.d.i.o.t are caught. Add several with commas.</div><div class="bar" style="margin-top:8px"><input id="bw" placeholder="Add words or phrases, separated by commas"><button class="btn p" data-act="addword">Add</button></div>' +
         (words.length ? words.map(function (w) { return '<span class="tag r">' + esc(w) + ' <a href="#" data-act="delword2" data-w="' + esc(w) + '" style="color:#d9626f;text-decoration:none">x</a></span>'; }).join('') : '<div class="sub">No banned words yet.</div>') +
         '<div class="lab">Try it</div><div class="bar"><input id="wt" placeholder="Type a sentence to test the filter"><button class="btn" data-act="wordtest">Test</button></div><div id="wr" class="sub"></div></div>';
       h += '<h2>Posts with warning labels</h2>' + (m.labelled.length ? m.labelled.map(function (p) { return '<div class="row"><div class="name">' + esc(p.text || '(media post)') + '</div><div class="sub">@' + esc(p.username) + ' · <span class="warn">' + esc(p.warning_label) + '</span></div><div class="acts"><button class="btn s" data-act="p-label" data-id="' + esc(p.id) + '">Change label</button></div></div>'; }).join('') : '<div class="row mut">None.</div>');
@@ -317,6 +330,18 @@
     }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
   }
 
+  /* ---------------- system check ---------------- */
+  function vHealth() {
+    view('<div class="mut">Running a live test on your server. This takes a few seconds...</div>');
+    hq('/diagnose').then(function (j) {
+      var bad = j.results.filter(function (r) { return !r.ok; });
+      var h = '<div class="banner ' + (bad.length ? 'bad' : 'good') + '"><b>' + (bad.length ? bad.length + ' problem(s) found' : 'Everything works') + '</b><div class="sub">' + (bad.length ? 'The lines in red below are what is broken. Send them to your developer.' : 'Blocks, suspensions, restrictions, forced logout and undo were tested live on this server.') + '</div></div>';
+      h += '<div class="acts" style="margin:0 0 12px"><button class="btn p" data-act="health-run">Run again</button></div><div class="box">' +
+        j.results.map(function (r) { return '<div class="chk2"><span class="' + (r.ok ? 'ok' : 'bad') + '">' + (r.ok ? '●' : '●') + '</span><div><b>' + esc(r.name) + '</b><div class="sub">' + esc(r.detail) + '</div></div></div>'; }).join('') + '</div>';
+      if (j.guardErrors && j.guardErrors.length) h += '<h2>Errors inside the enforcement layer</h2><div class="box">' + j.guardErrors.map(function (e) { return '<div class="sub"><span class="bad">' + esc(e.error) + '</span> · ' + esc(e.path) + ' · ' + esc(e.at) + '</div>'; }).join('') + '</div>';
+      view(h);
+    }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
+  }
   /* ---------------- suspicious ---------------- */
   function vSuspicious() {
     hq('/suspicious?status=open').then(function (j) {

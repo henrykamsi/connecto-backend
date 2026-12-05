@@ -142,6 +142,7 @@ module.exports = function (router, H) {
       hold: await one("SELECT reason, created_at, verified_at FROM account_holds WHERE user_id=$1", [id]),
       strikes: await rows("SELECT policy, note, post_id, created_at FROM user_strikes WHERE user_id=$1 ORDER BY created_at DESC LIMIT 20", [id]),
       geo: { typed: { country: u.country || null, state: u.state || null, city: u.city || null, text: u.location || null }, ip: await rows("SELECT ip, country, region, city, at FROM user_geo WHERE user_id=$1 ORDER BY at DESC LIMIT 5", [id]) },
+      bannedDevices: await rows("SELECT device_id, reason, created_at FROM banned_devices WHERE user_id=$1", [id]),
       suspicious: await rows("SELECT id, kind, severity, status, answer, created_at FROM suspicious_events WHERE user_id=$1 ORDER BY created_at DESC LIMIT 10", [id])
     });
   }));
@@ -348,6 +349,75 @@ module.exports = function (router, H) {
     Object.entries(g.map).forEach(([field, name]) => { if (process.env[name]) creds[field] = process.env[name]; });
     await audit(req, "ENV_CREDENTIAL_READ", "credentials", s(req.body.category, 20));
     res.json({ success: true, provider: g.provider, credentials: creds });
+  }));
+
+
+  router.post("/hq/users/:id/strikes-clear", adminAuth, wrap(async (req, res) => {
+    await run("DELETE FROM user_strikes WHERE user_id=$1", [req.params.id]);
+    await audit(req, "STRIKES_CLEARED", "user", req.params.id, null, await userLabel(req.params.id));
+    res.json({ success: true });
+  }));
+  router.get("/hq/banned-devices", adminAuth, wrap(async (req, res) => {
+    res.json({ success: true, items: await rows("SELECT d.device_id, d.user_id, d.reason, d.created_at, u.username FROM banned_devices d LEFT JOIN users u ON u.id=d.user_id ORDER BY d.created_at DESC LIMIT 200") });
+  }));
+
+  /* ---- SYSTEM CHECK: proves that blocks, restrictions and forced logout really work on THIS server ---- */
+  function selfCall(path, token) {
+    return new Promise((resolve) => {
+      const r = http.get({ host: "127.0.0.1", port: process.env.PORT || 3000, path, timeout: 8000, headers: Object.assign({ accept: "application/json" }, token ? { authorization: "Bearer " + token } : {}) }, (resp) => {
+        let b = ""; resp.on("data", (c) => { b += c; });
+        resp.on("end", () => { let j = null; try { j = JSON.parse(b); } catch (e) { /* not json */ } resolve({ status: resp.statusCode, json: j, raw: b.slice(0, 120) }); });
+      });
+      r.on("error", (e) => resolve({ status: 0, error: e.message })); r.on("timeout", () => { r.destroy(); resolve({ status: 0, error: "timeout" }); });
+    });
+  }
+  router.get("/hq/diagnose", adminAuth, wrap(async (req, res) => {
+    const out = [];
+    const add = (name, ok, detail) => out.push({ name, ok: !!ok, detail: detail || "" });
+    for (const t of ["user_blocks", "user_suspensions", "user_restrictions", "feature_flags", "user_force_logout", "admin_meta", "account_holds", "banned_devices", "banned_words", "suspicious_events"]) {
+      try { const r = await query("SELECT COUNT(*) c FROM " + t); add("Table " + t, true, (r.rows[0] ? r.rows[0].c : 0) + " rows"); }
+      catch (e) { add("Table " + t, false, e.message); }
+    }
+    const cols = async (t) => { try { return (await query("PRAGMA table_info(" + t + ")")).rows.map((r) => r.name); } catch (e) { return []; } };
+    const need = { user_blocks: ["user_id", "blocked_at", "expires_at", "reason"], user_suspensions: ["user_id", "suspended_at", "expires_at", "reason"], user_restrictions: ["user_id", "restrictions", "expires_at"] };
+    for (const [t, c] of Object.entries(need)) { const have = await cols(t); const miss = c.filter((x) => !have.includes(x)); add("Columns of " + t, have.length && !miss.length, miss.length ? "missing: " + miss.join(", ") : have.length ? "ok" : "could not read"); }
+    const f = await flags(); add("Switches loaded", Object.keys(f).length > 0, Object.keys(f).length + " switches");
+    const secret = env.jwt && env.jwt.secret; add("JWT secret available", !!secret, "");
+    const fake = "diag-" + crypto.randomBytes(4).toString("hex");
+    if (secret) {
+      const mk = (iat) => jwt.sign({ sub: fake, iat: iat || Math.floor(Date.now() / 1000) }, secret);
+      const clean = async () => {
+        await run("DELETE FROM user_blocks WHERE user_id=$1", [fake]).catch(() => {}); await run("DELETE FROM user_suspensions WHERE user_id=$1", [fake]).catch(() => {});
+        await run("DELETE FROM user_restrictions WHERE user_id=$1", [fake]).catch(() => {}); await run("DELETE FROM user_force_logout WHERE user_id=$1", [fake]).catch(() => {}); forget(fake);
+      };
+      try {
+        await clean();
+        const tok = mk();
+        let r = await selfCall("/api/v1/feed", tok);
+        const GE = ["ACCOUNT_BLOCKED", "ACCOUNT_SUSPENDED", "RESTRICTED", "INVALID_SESSION", "SECURITY_HOLD", "MAINTENANCE"];
+        add("Normal user is let through", !(r.json && GE.includes(r.json.error)), "feed answered " + r.status + (r.json && r.json.error ? " (" + r.json.error + ")" : ""));
+        await run("INSERT INTO user_blocks (id,user_id,duration,reason,blocked_by,expires_at) VALUES ($1,$2,'forever','diagnostic',NULL,NULL)", [uuidv4(), fake]); forget(fake);
+        r = await selfCall("/api/v1/feed", tok);
+        add("BLOCK is enforced", r.json && r.json.error === "ACCOUNT_BLOCKED", "feed answered " + r.status + " " + ((r.json && r.json.error) || r.raw || r.error || ""));
+        await clean();
+        await run("INSERT INTO user_suspensions (id,user_id,duration,reason,suspended_by,expires_at) VALUES ($1,$2,'7days','diagnostic',NULL,$3)", [uuidv4(), fake, expiryFor("7days")]); forget(fake);
+        r = await selfCall("/api/v1/feed", tok);
+        add("SUSPEND is enforced", r.json && r.json.error === "ACCOUNT_SUSPENDED", "feed answered " + r.status + " " + ((r.json && r.json.error) || r.raw || r.error || ""));
+        await clean();
+        await run("INSERT INTO user_restrictions (id,user_id,restrictions,duration,restricted_by,expires_at) VALUES ($1,$2,$3,'24hours',NULL,$4)", [uuidv4(), fake, JSON.stringify(["feed"]), expiryFor("24hours")]); forget(fake);
+        r = await selfCall("/api/v1/feed", tok);
+        add("RESTRICTION is enforced", r.json && r.json.error === "RESTRICTED", "feed answered " + r.status + " " + ((r.json && r.json.error) || r.raw || r.error || ""));
+        await clean();
+        await run("INSERT INTO user_force_logout (user_id, after_ms) VALUES ($1,$2)", [fake, Date.now() + 60000]); forget(fake);
+        r = await selfCall("/api/v1/feed", tok);
+        add("FORCED LOGOUT is enforced", r.json && r.json.error === "INVALID_SESSION", "feed answered " + r.status + " " + ((r.json && r.json.error) || r.raw || r.error || ""));
+        await clean();
+        r = await selfCall("/api/v1/feed", tok);
+        add("UNDO works (everything lifted)", !(r.json && GE.includes(r.json.error)), "feed answered " + r.status);
+      } catch (e) { add("Self-test", false, e.message); }
+      await (async () => { try { await run("DELETE FROM user_blocks WHERE user_id=$1", [fake]); await run("DELETE FROM user_suspensions WHERE user_id=$1", [fake]); await run("DELETE FROM user_restrictions WHERE user_id=$1", [fake]); await run("DELETE FROM user_force_logout WHERE user_id=$1", [fake]); } catch (e) { /* ignore */ } forget(fake); })();
+    }
+    res.json({ success: true, results: out, guardErrors: global.__hqGuardErrors || [], port: process.env.PORT || 3000, ok: out.every((x) => x.ok) });
   }));
 
   /* ---- live activity + geo comparison ---- */
