@@ -118,18 +118,19 @@ async function userState(uid) {
   const c = cache.users.get(uid);
   if (c && Date.now() - c.at < 20000) return c.v;
   const t = nowIso();
-  const [b, su, re, fl, hold] = await Promise.all([
+  const [b, su, re, fl, hold, ac] = await Promise.all([
     one("SELECT reason, expires_at FROM user_blocks WHERE user_id=$1 AND (expires_at IS NULL OR expires_at > $2) ORDER BY blocked_at DESC LIMIT 1", [uid, t]),
     one("SELECT reason, expires_at FROM user_suspensions WHERE user_id=$1 AND (expires_at IS NULL OR expires_at > $2) ORDER BY suspended_at DESC LIMIT 1", [uid, t]),
     rows("SELECT restrictions, expires_at FROM user_restrictions WHERE user_id=$1 AND (expires_at IS NULL OR expires_at > $2)", [uid, t]),
     one("SELECT after_ms FROM user_force_logout WHERE user_id=$1", [uid]),
-    sec ? sec.holdState(uid) : null
+    sec ? sec.holdState(uid) : null,
+    one("SELECT account_status FROM users WHERE id=$1", [uid])
   ]);
   const restr = new Map(); // key -> expires_at (null = forever)
   re.forEach((r) => {
     try { JSON.parse(r.restrictions).forEach((x) => { const k = canon(x); if (!restr.has(k) || restr.get(k) !== null) restr.set(k, r.expires_at || null); }); } catch (e) { /* ignore */ }
   });
-  const v = { blocked: b, suspended: su, restr, forceAfter: fl ? num(fl.after_ms) : 0, hold };
+  const v = { blocked: b, suspended: su, restr, forceAfter: fl ? num(fl.after_ms) : 0, hold, deleted: !!(ac && String(ac.account_status) === "deleted") };
   if (cache.users.size > 5000) cache.users.clear();
   cache.users.set(uid, { at: Date.now(), v });
   return v;
@@ -188,6 +189,8 @@ async function guard(req, res, next) {
     if (!raw.startsWith("/api/v1")) return next();
     const path = normPath(raw);
     if (path.startsWith("/hq") || path.startsWith("/" + PANEL_SLUG) || path === "/system/status" || path === "/health") return next();
+    /* blocked, suspended and signed-out people must still be able to appeal and write to us */
+    if (/^\/(appeals|contact)(\/|$)/.test(path)) return next();
     await ensureTables().catch(() => {});
     const method = req.method;
     if (method === "OPTIONS") return next();
@@ -239,13 +242,26 @@ async function guard(req, res, next) {
       }
     }
 
+    /* a deleted account cannot be used to sign up again, and cannot be found/recovered */
+    if (!ceo && /^\/auth\/(register|signup|sign-up|check-email|find-account)/.test(path)) {
+      const b = req.body || {}, q = req.query || {};
+      const em = s(b.email || q.email || b.identifier || q.identifier || b.username, 160).toLowerCase();
+      if (em) {
+        const dx = await one("SELECT account_status FROM users WHERE lower(email)=$1 OR lower(username)=$1 LIMIT 1", [em]);
+        if (dx && String(dx.account_status) === "deleted") {
+          return sendErr(res, 409, "ACCOUNT_DELETED", { deleted: true, message: "This account was deleted, so this email cannot be used to sign up. Use Contact us if you think this is a mistake." });
+        }
+      }
+    }
+
     /* login attempt: tell blocked / suspended / login-restricted people WHY */
     if (method === "POST" && /^\/auth\/login/.test(path) && !ceo) {
       const b = req.body || {};
       const ident = s(b.identifier || b.email || b.username || b.mobile || b.phone, 120).toLowerCase();
       if (ident) {
-        const u = await one("SELECT id FROM users WHERE lower(email)=$1 OR lower(username)=$1 OR lower(COALESCE(mobile,''))=$1 LIMIT 1", [ident]);
+        const u = await one("SELECT id, account_status FROM users WHERE lower(email)=$1 OR lower(username)=$1 OR lower(COALESCE(mobile,''))=$1 LIMIT 1", [ident]);
         if (u && !(await ceoSet()).has(String(u.id))) {
+          if (String(u.account_status) === "deleted") return sendErr(res, 403, "ACCOUNT_DELETED", { deleted: true, message: "This account has been deleted and cannot log in." });
           const st = await userState(String(u.id));
           if (st.blocked) return sendErr(res, 403, "ACCOUNT_BLOCKED", { blocked: true, reason: st.blocked.reason || "", expires_at: st.blocked.expires_at || null });
           if (st.suspended) return sendErr(res, 403, "ACCOUNT_SUSPENDED", { suspended: true, reason: st.suspended.reason || "", expires_at: st.suspended.expires_at || null });
@@ -266,6 +282,7 @@ async function guard(req, res, next) {
     if (sec) sec.captureGeo(uid, req.headers["x-forwarded-for"] || req.ip);
 
     if (!ceo) {
+      if (st.deleted && path !== "/account/status" && !/^\/auth\/logout/.test(path)) return sendErr(res, 403, "ACCOUNT_DELETED", { deleted: true, message: "This account has been deleted." });
       if (st.blocked) return sendErr(res, 403, "ACCOUNT_BLOCKED", { blocked: true, reason: st.blocked.reason || "", expires_at: st.blocked.expires_at || null });
       if (st.suspended) return sendErr(res, 403, "ACCOUNT_SUSPENDED", { suspended: true, reason: st.suspended.reason || "", expires_at: st.suspended.expires_at || null });
       if (st.restr.has("login") && path !== "/account/status" && path !== "/auth/logout") {
@@ -744,6 +761,8 @@ router.get("/" + PANEL_SLUG + "/app.js", (req, res) => {
 
 /* v2 extras */
 require("./adminhub2")(router, { adminAuth, audit, wrap, rows, one, s, num, iso, nowIso, expiryFor, forget, userLabel, getMeta, setMeta, cache, flags, userState, canon, KEYS, PANEL_SLUG, sec });
+try { router.use(require("./hub").router); } catch (e) { console.error("[HUB] hook:", e.message); }
+try { const b2 = require("./batch2"); router.use(b2.router); b2.admin(router, { adminAuth, wrap, audit, forget, one }); } catch (e) { console.error("[BATCH2] hook:", e.message); }
 try { require("./creator").admin(router, { adminAuth, wrap, audit }); } catch (e) { console.error("[CREATOR] admin hook:", e.message); }
 if (sec) { sec.setChangeHook((uid) => forget(uid)); router.use("/", sec.router); }
 

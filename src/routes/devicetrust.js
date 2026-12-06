@@ -29,7 +29,7 @@ const { notify } = require("../services/notifications");
 
 const TRUST_DAYS = 5;
 const DECLINE_HOURS = 24;
-const REQUEST_TTL_MS = 10 * 60 * 1000;
+const REQUEST_TTL_MS = 3 * 60 * 1000; /* a login request lives for 3 minutes */
 const SYSTEM_TITLE = "Connecto System Notification";
 
 /* ---------- small crypto helpers (same key as 2FA when present) ---------- */
@@ -212,7 +212,7 @@ function gate(req, res, next) {
           userId,
           type: "SYSTEM_DEVICE_LOGIN",
           title: SYSTEM_TITLE,
-          body: "Someone is trying to log in to your account from " + d.label + " near " + location + ". Was this you?",
+          body: "Someone is trying to log in to your account from " + d.label + " near " + location + ". Open the Notification Hub to answer. This request expires in 3 minutes.",
           targetType: "device_request",
           targetId: requestId,
           data: { requestId, device: d.label, location, ip: d.ip, actions: "was_me,wasnt_me" }
@@ -307,6 +307,8 @@ async function loadPending(requestId, pollToken) {
 }
 
 router.post("/auth/device-approval/email-code/send", async (req, res) => {
+  /* emailed codes are gone: approve from the Notification Hub on a device you already use, or use Find my account */
+  if (!process.env.DEVICE_EMAIL_CODE_ON) return res.status(410).json({ success: false, error: "EMAIL_CODE_DISABLED", message: "Emailed codes are not used any more. Approve from a device you already use, or use Find my account." });
   try {
     await ensureTables();
     const { requestId, pollToken } = req.body || {};
@@ -358,6 +360,7 @@ router.post("/auth/device-approval/email-code/send", async (req, res) => {
 });
 
 router.post("/auth/device-approval/email-code/verify", async (req, res) => {
+  if (!process.env.DEVICE_EMAIL_CODE_ON) return res.status(410).json({ success: false, error: "EMAIL_CODE_DISABLED", message: "Emailed codes are not used any more." });
   try {
     await ensureTables();
     const { requestId, pollToken, code } = req.body || {};
@@ -395,16 +398,25 @@ router.post("/auth/device-approval/email-code/verify", async (req, res) => {
 
 // signed-in device: decide on a request (the two buttons in the notification)
 router.post("/device-approval/:id/decision", auth, async (req, res) => {
+  /* answering needs the Notification Hub login (email + password), see hub.js */
+  let hubOk = false;
+  try { hubOk = require("./hub").valid(req.user.id, req.headers["x-hub-token"]); } catch (e) { hubOk = false; }
+  if (!hubOk) return res.status(403).json({ success: false, error: "HUB_LOGIN_REQUIRED", message: "Open the Notification Hub and sign in with your email and password to answer." });
+  const out = await decideCore(req.user.id, req.params.id, !!(req.body && (req.body.approve === true || req.body.approve === "true")));
+  res.status(out.code).json(out.body);
+});
+async function decideCore(userId, requestId, approve) {
+  const res = { code: 200, body: null };
+  const json = (b) => { res.body = b; return res; };
   try {
     await ensureTables();
-    const approve = !!(req.body && (req.body.approve === true || req.body.approve === "true"));
-    const r = await query("SELECT * FROM device_requests WHERE id=$1 AND user_id=$2 LIMIT 1", [req.params.id, req.user.id]);
+    const r = await query("SELECT * FROM device_requests WHERE id=$1 AND user_id=$2 LIMIT 1", [requestId, userId]);
     const row = r.rows[0];
-    if (!row) return res.status(404).json({ success: false, error: "NOT_FOUND" });
-    if (row.status !== "pending") return res.json({ success: true, status: row.status });
+    if (!row) { res.code = 404; return json({ success: false, error: "NOT_FOUND" }); }
+    if (row.status !== "pending") return json({ success: true, status: row.status });
     if (Number(row.expires_at) < Date.now()) {
       await run("UPDATE device_requests SET status='expired', payload_enc=NULL WHERE id=$1", [row.id]);
-      return res.json({ success: true, status: "expired" });
+      return json({ success: true, status: "expired" });
     }
     const now = Date.now();
     if (approve) {
@@ -427,12 +439,13 @@ router.post("/device-approval/:id/decision", auth, async (req, res) => {
     } catch (e) {
       /* cosmetic only */
     }
-    res.json({ success: true, status: approve ? "approved" : "declined" });
+    return json({ success: true, status: approve ? "approved" : "declined" });
   } catch (e) {
     console.error("[DEVICE] decision:", e.message);
-    res.status(500).json({ success: false, error: "DECISION_FAILED" });
+    res.code = 500;
+    return json({ success: false, error: "DECISION_FAILED" });
   }
-});
+}
 
 router.get("/device-approval/:id", auth, async (req, res) => {
   try {
@@ -463,4 +476,4 @@ router.post("/device-approval/heartbeat", auth, async (req, res) => {
   }
 });
 
-module.exports = { router, gate, _test: { encrypt, decrypt, deviceInfo } };
+module.exports = { router, gate, decideCore, _test: { encrypt, decrypt, deviceInfo } };

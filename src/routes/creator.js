@@ -613,12 +613,14 @@ async function eligibility(uid) {
   const posts = await originalPostsSince(uid, 0, 20);
   const following = num((await one("SELECT COUNT(*) AS n FROM follows WHERE follower_id=$1", [uid]))?.n);
   const eng = num((await one("SELECT (SELECT COUNT(*) FROM reactions WHERE user_id=$1)+(SELECT COUNT(*) FROM comments WHERE author_id=$1) AS n", [uid]))?.n);
+  const secOk = await hasSecurity(uid);
   const okCountry = !!(u && u.country && (await one("SELECT name FROM creator_countries WHERE lower(name)=lower($1)", [u.country])));
   const items = [
     { key: "posts", label: `Post at least ${C.apply_min_posts} original post${C.apply_min_posts > 1 ? "s" : ""}`, met: posts >= C.apply_min_posts, value: posts, need: C.apply_min_posts, hint: "Tap Create post and share something that is really yours.", route: "compose" },
     { key: "age", label: `Account is more than ${C.apply_min_account_days} days old`, met: ageDays >= C.apply_min_account_days, value: ageDays, need: C.apply_min_account_days, hint: `Come back in ${Math.max(0, C.apply_min_account_days - ageDays)} day(s).`, route: null },
     { key: "country", label: "You live in an eligible country", met: okCountry, value: u ? u.country : null, need: 1, hint: "Creator is only open in some countries for now. We add more often.", route: null },
     { key: "following", label: `Follow at least ${C.apply_min_following} people`, met: following >= C.apply_min_following, value: following, need: C.apply_min_following, hint: "Open Friends and follow a few people.", route: "friends" },
+    { key: "security", label: "Turn on a security step (authenticator, recovery code or security question)", met: secOk, value: secOk ? 1 : 0, need: 1, hint: "Tap here, open Security and turn on at least one step.", route: "security" },
     { key: "engage", label: "Engage with other people's posts (nice to have)", met: eng > 0, value: eng, need: 1, hint: "Like or comment on a few posts.", route: "home", optional: true }
   ];
   return { items, canApply: items.filter((x) => !x.optional).every((x) => x.met), country: u ? u.country : null };

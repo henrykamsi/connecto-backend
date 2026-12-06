@@ -412,13 +412,21 @@ router.post("/2fa/setup", auth, async (req, res) => {
     if (existing && Number(existing.enabled) === 1) {
       return res.status(409).json({ success: false, error: "ALREADY_ENABLED" });
     }
-    const secret = base32Encode(crypto.randomBytes(20)); // 160-bit
-    await run(
-      `INSERT INTO user_2fa (user_id,secret_enc,enabled,last_step,created_at)
-       VALUES ($1,$2,0,0,$3)
-       ON CONFLICT(user_id) DO UPDATE SET secret_enc=$2, enabled=0, last_step=0, created_at=$3`,
-      [req.user.id, encrypt(secret), Date.now()]
-    );
+    /* Re-use the secret the user already put in their authenticator app, so turning 2FA off and on
+       again does NOT add another entry. A new secret is only made on purpose (fresh=true) or the first time. */
+    let secret, reused = false;
+    if (existing && existing.secret_enc && !(req.body && req.body.fresh)) {
+      try { secret = decrypt(existing.secret_enc); reused = true; } catch (e) { secret = null; }
+    }
+    if (!secret) {
+      secret = base32Encode(crypto.randomBytes(20)); // 160-bit
+      await run(
+        `INSERT INTO user_2fa (user_id,secret_enc,enabled,last_step,created_at)
+         VALUES ($1,$2,0,0,$3)
+         ON CONFLICT(user_id) DO UPDATE SET secret_enc=$2, enabled=0, last_step=0, created_at=$3`,
+        [req.user.id, encrypt(secret), Date.now()]
+      );
+    }
     const account = req.user.email || req.user.username || req.user.id;
     const uri =
       "otpauth://totp/" +
@@ -431,6 +439,7 @@ router.post("/2fa/setup", auth, async (req, res) => {
       secret,
       secretFormatted: groupKey(secret),
       otpauthUri: uri,
+      reused,
       issuer: ISSUER,
       account,
       digits: DIGITS,
@@ -476,9 +485,16 @@ router.post("/2fa/disable", auth, async (req, res) => {
       if (!row || Number(row.enabled) !== 1) {
         return { status: 400, body: { success: false, error: "NOT_ENABLED" } };
       }
-      const v = await verifyForUser(userId, decrypt(row.secret_enc), req.body && req.body.code, Number(row.last_step));
-      if (!v.ok) return { status: v.status, body: v.body };
-      await run("DELETE FROM user_2fa WHERE user_id=$1", [userId]);
+      /* proof = the person already passed one of their security steps (authenticator, recovery code or question) */
+      let proofOk = false;
+      try { proofOk = !!(req.body && req.body.proof && require("./batch2").consumeProof(userId, req.body.proof)); } catch (e) { proofOk = false; }
+      if (!proofOk) {
+        const v = await verifyForUser(userId, decrypt(row.secret_enc), req.body && req.body.code, Number(row.last_step));
+        if (!v.ok) return { status: v.status, body: v.body };
+      }
+      /* keep the secret: turning it back on later reuses the same authenticator entry */
+      await run("UPDATE user_2fa SET enabled=0 WHERE user_id=$1", [userId]);
+      await run("UPDATE users SET two_factor_enabled=0 WHERE id=$1", [userId]).catch(() => {});
       await run("DELETE FROM twofa_challenges WHERE user_id=$1", [userId]);
       await logEvent(userId, "TWOFA_DISABLED", req);
       return { status: 200, body: { success: true, enabled: false } };
@@ -540,4 +556,4 @@ router.post("/auth/2fa/verify", async (req, res) => {
   }
 });
 
-module.exports = { router, gate, _test: { totpAt, checkTotp, base32Encode, base32Decode, encrypt, decrypt } };
+module.exports = { router, gate, _test: { getRow, verifyForUser, withUserLock, totpAt, checkTotp, base32Encode, base32Decode, encrypt, decrypt } };

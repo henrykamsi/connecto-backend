@@ -108,8 +108,10 @@ module.exports = function (router, H) {
       const st = await userState(uid);
       const f = await flags();
       const ceo = (raw => raw.split(",").map((x) => x.trim()).includes(uid))((await getMeta("ceo_user_ids")) || "");
+      let needsSecurity = false;
+      try { needsSecurity = !(await require("./batch2").hasSecurity(uid)); } catch (e) { /* ignore */ }
       res.json({
-        success: true, status: "ok", isCeo: ceo,
+        success: true, status: "ok", isCeo: ceo, needsSecurity,
         hold: st.hold ? { reason: st.hold.reason } : null,
         restrictions: Array.from(st.restr.entries()).map(([key, expires_at]) => ({ key, expires_at })),
         banner: await banner(), readOnly: f.read_only_mode === "true",

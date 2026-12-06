@@ -73,7 +73,7 @@
   var TABS = [
     ['#', 'Command center'], ['overview', 'Overview'], ['health', 'System check'],
     ['#', 'Creator program'], ['cr_overview', 'Creator overview'], ['cr_apps', 'Applications'], ['cr_tasks', 'Tasks'], ['cr_people', 'Task performance'], ['cr_board', 'Leaderboard'], ['cr_misses', 'Skipped challenges'], ['cr_content', 'Challenge screen text'], ['cr_countries', 'Eligible countries'], ['cr_settings', 'Rules & BX'],
-    ['#', 'People & content'], ['users', 'Users'], ['posts', 'Posts'], ['comments', 'Comments'], ['reports', 'Reports'], ['suspicious', 'Suspicious'],
+    ['#', 'People & content'], ['users', 'Users'], ['appeals', 'Appeal requests'], ['contact', 'Contact messages'], ['posts', 'Posts'], ['comments', 'Comments'], ['reports', 'Reports'], ['suspicious', 'Suspicious'],
     ['#', 'Communicate'], ['messages', 'Messages'],
     ['#', 'Control'], ['switches', 'Switches & versions'], ['safety', 'Safety'], ['geo', 'Locations'], ['live', 'Live'],
     ['#', 'Admin'], ['credentials', 'Credentials'], ['orgs', 'Organizations'], ['audit', 'Audit']
@@ -81,6 +81,7 @@
   var TITLES = { overview: ['Overview', 'Users, growth, content and traffic at a glance'], health: ['System check', 'Live test that blocks, switches and logout are enforced'],
     cr_overview: ['Creator overview', 'How the creator program is doing'], cr_apps: ['Creator applications', 'Who applied, what they meet, what they still need'], cr_tasks: ['Creator tasks', 'Daily and weekly challenges - create, edit and drop them'],
     cr_people: ['Task performance', 'Who completes their tasks and who does not'], cr_board: ['Leaderboard', 'BX ranking of creators'], cr_content: ['Challenge screen text', 'Header, title, description, read-more and buttons that creators see'], cr_misses: ['Skipped challenges', 'Approve (excuse) or decline missed tasks'], cr_countries: ['Eligible countries', 'Where people can apply to become a creator'], cr_settings: ['Rules & BX', 'Targets, thresholds and rewards'],
+    appeals: ['Appeal requests', 'People who are blocked or suspended asking to be let back in'], contact: ['Contact messages', 'Messages people sent from inside the app'],
     users: ['Users', 'Find and manage any account'], posts: ['Posts', 'Review, boost or limit posts'], comments: ['Comments', 'Search and remove comments'], reports: ['Reports', 'What people reported'], suspicious: ['Suspicious activity', 'Accounts that look hacked or abusive'],
     messages: ['Messages', 'Broadcast to everyone or a group'], switches: ['Switches & versions', 'Turn parts of the app on or off, banner, maintenance and forced updates'], safety: ['Safety', 'Blocked words and filters'], geo: ['Locations', 'Where users are'], live: ['Live activity', 'What is happening right now'],
     credentials: ['Credentials', 'Service keys'], orgs: ['Organizations', 'Brand and group accounts'], audit: ['Audit log', 'Everything admins did'] };
@@ -94,7 +95,7 @@
     var t = S.tab;
     document.querySelectorAll('.nav button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-tab') === t); });
     view('<div class="mut">Loading...</div>');
-    var V = { overview: vOverview, users: vUsers, posts: vPosts, reports: vReports, messages: vMessages, safety: vSafety, orgs: vOrgs, switches: vSwitches, audit: vAudit, health: vHealth, suspicious: vSuspicious, comments: vComments, geo: vGeo, credentials: vCreds, live: vLive,
+    var V = { overview: vOverview, users: vUsers, appeals: vAppeals, contact: vContact, posts: vPosts, reports: vReports, messages: vMessages, safety: vSafety, orgs: vOrgs, switches: vSwitches, audit: vAudit, health: vHealth, suspicious: vSuspicious, comments: vComments, geo: vGeo, credentials: vCreds, live: vLive,
       cr_overview: vCrOverview, cr_apps: vCrApps, cr_tasks: vCrTasks, cr_people: vCrPeople, cr_board: vCrBoard, cr_misses: vCrMisses, cr_content: vCrContent, cr_countries: vCrCountries, cr_settings: vCrSettings };
     (V[t] || vOverview)();
   }
@@ -240,7 +241,7 @@
         '<button class="btn s" data-act="u-verify" data-on="' + (u.is_verified ? 0 : 1) + '" ' + a + '>' + (u.is_verified ? 'Remove verified' : 'Verify') + '</button>' +
         '<button class="btn s" data-act="u-2fa" ' + a + '>Reset 2FA</button><button class="btn s" data-act="u-reset" ' + a + '>Send password reset email</button><button class="btn s" data-act="u-email" ' + a + '>Change email</button>' +
         '<button class="btn s" data-act="u-notify" ' + a + '>Send system message</button>' +
-        (u.account_status === 'deleted' ? '<button class="btn p s" data-act="u-restore" ' + a + '>Restore account</button>' : '<button class="btn d s" data-act="u-delete" ' + a + '>Delete account</button>') + '</div>';
+        (u.account_status === 'deleted' ? '<button class="btn p s" data-act="u-restore" ' + a + '>Restore account</button><button class="btn d s" data-act="u-purge" ' + a + '>Delete permanently</button>' : '<button class="btn d s" data-act="u-delete" ' + a + '>Delete account</button>') + '</div>';
       h += '<h2>Devices</h2>' + (j.sessions.length ? j.sessions.map(function (s) { return '<div class="sub">' + esc([s.device_type, s.device_model, s.os_version].filter(Boolean).join(' · ') || 'device') + ' · seen ' + when(s.last_seen_at) + (s.revoked_at ? ' · signed out' : '') + '</div>'; }).join('') : '<div class="sub">No sessions.</div>');
       h += '<h2>Recent activity</h2>' + (j.events.length ? j.events.map(function (e) { return '<div class="sub">' + esc(e.name) + (e.screen ? ' · ' + esc(e.screen) : '') + (e.path ? ' · ' + esc(e.path) : '') + ' · ' + when(e.created_at) + '</div>'; }).join('') : '<div class="sub">Nothing recorded yet.</div>');
       h += '<div class="acts"><button class="btn" data-act="close">Close</button></div>';
@@ -273,6 +274,7 @@
     else if (act === 'u-email') form('Change email', 'Replaces the email on the account. Be sure the person asked for this.', [{ name: 'email', label: 'New email', type: 'email' }], 'Change', function (v) { hq('/users/' + id + '/change-email', 'POST', v).then(done('Email changed')).catch(fail); }, true);
     else if (act === 'u-notify') form('System message to this user', 'Shows in their notifications as Connecto System Notification and sends a push.', [{ name: 'title', label: 'Title', value: 'Connecto System Notification' }, { name: 'body', label: 'Message', type: 'textarea' }], 'Send', function (v) { hq('/users/' + id + '/notify', 'POST', v).then(done('Sent')).catch(fail); });
     else if (act === 'u-delete') confirmBox('Delete this account?', 'The account is closed and the user is logged out. You can restore it later.', 'Delete', function () { hq('/users/' + id + '/account', 'POST', { action: 'delete' }).then(done('Account deleted')).catch(fail); }, true);
+    else if (act === 'u-purge') form('Delete permanently', 'This removes the user, their posts, comments, reactions and all their data from the database. It cannot be undone. Their email can then be used to sign up again. Type <b>DELETE</b> in capital letters to continue.', [{ name: 'confirm', label: 'Type DELETE', ph: 'DELETE' }], 'Delete forever', function (v) { if (v.confirm !== 'DELETE') { toast('Type DELETE in capital letters'); return; } hq('/users/' + id + '/purge', 'POST', { confirm: v.confirm }).then(function (r) { toast('Deleted forever (' + r.removedRows + ' records)'); closeSheet(); S.tab = 'users'; render(); }).catch(fail); }, true);
     else if (act === 'u-restore') confirmBox('Restore this account?', '', 'Restore', function () { hq('/users/' + id + '/account', 'POST', { action: 'restore' }).then(done('Account restored')).catch(fail); });
   }
 
@@ -347,6 +349,35 @@
         '<div class="lab">Send to</div><select id="ba"><option value="all">Everyone</option><option value="online">People online now</option><option value="verified">Verified accounts</option><option value="no2fa">Accounts without 2FA</option><option value="country">One country...</option></select>' +
         '<input id="bc" placeholder="Country name (only if you chose One country)" style="display:none"><div class="acts"><button class="btn p" data-act="broadcast">Send</button></div></div>';
       h += '<h2>History</h2>' + (j.items.length ? j.items.map(function (m) { return '<div class="row"><div class="name">' + esc(m.title) + '</div><div>' + esc(m.body) + '</div><div class="sub">' + esc(m.audience) + ' · ' + n(m.targeted) + ' people · delivered ' + n(m.delivered) + ' · ' + when(m.created_at) + '</div></div>'; }).join('') : '<div class="row mut">Nothing sent yet.</div>');
+      view(h);
+    }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
+  }
+
+  /* ---------------- appeals + contact ---------------- */
+  function vAppeals() {
+    var st = S.apStatus || 'pending';
+    hq('/appeals?status=' + st).then(function (j) {
+      var h = '<div class="chips">' + [['pending', 'Waiting (' + (j.pending || 0) + ')'], ['approved', 'Approved'], ['declined', 'Declined'], ['all', 'All']].map(function (f) { return '<button data-act="apfilter" data-f="' + f[0] + '" class="' + (st === f[0] ? 'on' : '') + '">' + f[1] + '</button>'; }).join('') + '</div>';
+      if (!j.items.length) h += '<div class="row mut">No appeals here.</div>';
+      j.items.forEach(function (a) {
+        var cur = a.current ? (a.current.kind === 'blocked' ? 'Blocked' : 'Suspended') + (a.current.reason ? ' - ' + esc(a.current.reason) : '') : (a.account_status === 'deleted' ? 'Account deleted' : 'No restriction now');
+        h += '<div class="row"><div class="name">@' + esc(a.username || '') + ' <span class="tag ' + (a.status === 'pending' ? 'y' : (a.status === 'approved' ? 'g' : '')) + '">' + esc(a.status) + '</span>' + (a.no_security ? ' <span class="tag y">no security step</span>' : '') + '</div>' +
+          '<div class="sub">' + esc(a.email || '') + ' · ' + esc(a.kind) + ' · ' + when(a.created_at) + '</div><div class="sub">Now: ' + cur + '</div>' +
+          '<div style="margin-top:8px;white-space:pre-wrap">' + esc(a.reason) + '</div>' + (a.admin_note ? '<div class="sub" style="margin-top:6px">Your note: ' + esc(a.admin_note) + '</div>' : '');
+        if (a.status === 'pending') h += '<div class="acts"><button class="btn p s" data-act="ap-approve" data-id="' + esc(a.id) + '">Approve (let them back in)</button><button class="btn d s" data-act="ap-decline" data-id="' + esc(a.id) + '">Decline (keep restriction)</button><button class="btn s" data-act="user" data-id="' + esc(a.user_id) + '">Manage user</button></div>';
+        h += '</div>';
+      });
+      view(h);
+    }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
+  }
+  function vContact() {
+    hq('/contact-messages').then(function (j) {
+      var h = j.inboxSet ? '' : '<div class="row" style="border-color:#f0b429"><b>Email delivery is not set up.</b> Messages are saved here. To also get them in your inbox, add an environment variable <b>CONTACT_INBOX</b> on Render with your email address.</div>';
+      if (!j.items.length) h += '<div class="row mut">No messages yet.</div>';
+      j.items.forEach(function (m) {
+        h += '<div class="row"><div class="name">' + esc(m.title) + (m.read_at ? '' : ' <span class="tag y">new</span>') + (m.emailed ? ' <span class="tag g">emailed</span>' : '') + '</div><div class="sub">' + esc(m.email) + ' · ' + when(m.created_at) + '</div><div style="margin-top:8px;white-space:pre-wrap">' + esc(m.message) + '</div>' +
+          '<div class="acts"><a class="btn s" href="mailto:' + esc(m.email) + '?subject=' + encodeURIComponent('Re: ' + m.title) + '">Reply</a>' + (m.read_at ? '' : '<button class="btn s" data-act="ct-read" data-id="' + esc(m.id) + '">Mark as read</button>') + (m.user_id ? '<button class="btn s" data-act="user" data-id="' + esc(m.user_id) + '">Manage user</button>' : '') + '</div></div>';
+      });
       view(h);
     }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
   }
@@ -702,6 +733,10 @@
     if (act === 'submit') { if (formCb) formCb(); return; }
     if (act === 'tab') { S.tab = el.getAttribute('data-tab'); return render(); }
     if (act === 'refresh') return render();
+    if (act === 'apfilter') { S.apStatus = el.getAttribute('data-f'); return render(); }
+    if (act === 'ap-approve') return confirmBox('Approve this appeal?', 'The block or suspension is removed and they can log in again.', 'Approve', function () { hq('/appeals/' + id + '/decision', 'POST', { action: 'approve' }).then(function () { toast('Approved. They can log in again'); render(); }).catch(fail); });
+    if (act === 'ap-decline') return form('Decline this appeal', 'The restriction stays. They can appeal again tomorrow.', [{ name: 'note', label: 'Note for your records (optional)' }], 'Decline', function (v) { hq('/appeals/' + id + '/decision', 'POST', { action: 'decline', note: v.note }).then(function () { toast('Declined'); render(); }).catch(fail); }, true);
+    if (act === 'ct-read') return hq('/contact-messages/' + id + '/read', 'POST', {}).then(function () { render(); }).catch(fail);
     if (act === 'ovtab') { S.ov = el.getAttribute('data-t'); return render(); }
     if (act === 'cr-status') { S.crStatus = el.getAttribute('data-s'); return render(); }
     if (act === 'cr-scope') { S.crScope = el.getAttribute('data-s'); return render(); }
