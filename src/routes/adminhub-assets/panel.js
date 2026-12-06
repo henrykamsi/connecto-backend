@@ -36,6 +36,7 @@
       h += '<div class="lab">' + esc(f.label) + '</div>';
       if (f.type === 'select') h += '<select name="' + f.name + '">' + f.options.map(function (o) { return '<option value="' + esc(o[0]) + '"' + (o[0] === f.value ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; }).join('') + '</select>';
       else if (f.type === 'checks') h += '<div class="chk">' + f.options.map(function (o) { return '<label><input type="checkbox" name="' + f.name + '" value="' + esc(o[0]) + '">' + esc(o[1]) + '</label>'; }).join('') + '</div>';
+      else if (f.type === 'userpick') h += '<input name="' + f.name + '" data-pick="1" autocomplete="off" placeholder="Start typing..." value="' + esc(f.value || '') + '"><div id="pickres" class="box" style="display:none;margin-top:4px;padding:4px;max-height:220px"></div>';
       else if (f.type === 'textarea') h += '<textarea name="' + f.name + '" rows="4" placeholder="' + esc(f.ph || '') + '">' + esc(f.value || '') + '</textarea>';
       else h += '<input name="' + f.name + '" type="' + (f.type || 'text') + '" placeholder="' + esc(f.ph || '') + '" value="' + esc(f.value || '') + '">';
     });
@@ -71,7 +72,7 @@
   /* ---------------- shell ---------------- */
   var TABS = [
     ['#', 'Command center'], ['overview', 'Overview'], ['health', 'System check'],
-    ['#', 'Creator program'], ['cr_overview', 'Creator overview'], ['cr_apps', 'Applications'], ['cr_tasks', 'Tasks'], ['cr_people', 'Task performance'], ['cr_board', 'Leaderboard'], ['cr_misses', 'Skipped challenges'], ['cr_countries', 'Eligible countries'], ['cr_settings', 'Rules & BX'],
+    ['#', 'Creator program'], ['cr_overview', 'Creator overview'], ['cr_apps', 'Applications'], ['cr_tasks', 'Tasks'], ['cr_people', 'Task performance'], ['cr_board', 'Leaderboard'], ['cr_misses', 'Skipped challenges'], ['cr_content', 'Challenge screen text'], ['cr_countries', 'Eligible countries'], ['cr_settings', 'Rules & BX'],
     ['#', 'People & content'], ['users', 'Users'], ['posts', 'Posts'], ['comments', 'Comments'], ['reports', 'Reports'], ['suspicious', 'Suspicious'],
     ['#', 'Communicate'], ['messages', 'Messages'],
     ['#', 'Control'], ['switches', 'Switches & versions'], ['safety', 'Safety'], ['geo', 'Locations'], ['live', 'Live'],
@@ -79,7 +80,7 @@
   ];
   var TITLES = { overview: ['Overview', 'Users, growth, content and traffic at a glance'], health: ['System check', 'Live test that blocks, switches and logout are enforced'],
     cr_overview: ['Creator overview', 'How the creator program is doing'], cr_apps: ['Creator applications', 'Who applied, what they meet, what they still need'], cr_tasks: ['Creator tasks', 'Daily and weekly challenges - create, edit and drop them'],
-    cr_people: ['Task performance', 'Who completes their tasks and who does not'], cr_board: ['Leaderboard', 'BX ranking of creators'], cr_misses: ['Skipped challenges', 'Approve (excuse) or decline missed tasks'], cr_countries: ['Eligible countries', 'Where people can apply to become a creator'], cr_settings: ['Rules & BX', 'Targets, thresholds and rewards'],
+    cr_people: ['Task performance', 'Who completes their tasks and who does not'], cr_board: ['Leaderboard', 'BX ranking of creators'], cr_content: ['Challenge screen text', 'Header, title, description, read-more and buttons that creators see'], cr_misses: ['Skipped challenges', 'Approve (excuse) or decline missed tasks'], cr_countries: ['Eligible countries', 'Where people can apply to become a creator'], cr_settings: ['Rules & BX', 'Targets, thresholds and rewards'],
     users: ['Users', 'Find and manage any account'], posts: ['Posts', 'Review, boost or limit posts'], comments: ['Comments', 'Search and remove comments'], reports: ['Reports', 'What people reported'], suspicious: ['Suspicious activity', 'Accounts that look hacked or abusive'],
     messages: ['Messages', 'Broadcast to everyone or a group'], switches: ['Switches & versions', 'Turn parts of the app on or off, banner, maintenance and forced updates'], safety: ['Safety', 'Blocked words and filters'], geo: ['Locations', 'Where users are'], live: ['Live activity', 'What is happening right now'],
     credentials: ['Credentials', 'Service keys'], orgs: ['Organizations', 'Brand and group accounts'], audit: ['Audit log', 'Everything admins did'] };
@@ -94,7 +95,7 @@
     document.querySelectorAll('.nav button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-tab') === t); });
     view('<div class="mut">Loading...</div>');
     var V = { overview: vOverview, users: vUsers, posts: vPosts, reports: vReports, messages: vMessages, safety: vSafety, orgs: vOrgs, switches: vSwitches, audit: vAudit, health: vHealth, suspicious: vSuspicious, comments: vComments, geo: vGeo, credentials: vCreds, live: vLive,
-      cr_overview: vCrOverview, cr_apps: vCrApps, cr_tasks: vCrTasks, cr_people: vCrPeople, cr_board: vCrBoard, cr_misses: vCrMisses, cr_countries: vCrCountries, cr_settings: vCrSettings };
+      cr_overview: vCrOverview, cr_apps: vCrApps, cr_tasks: vCrTasks, cr_people: vCrPeople, cr_board: vCrBoard, cr_misses: vCrMisses, cr_content: vCrContent, cr_countries: vCrCountries, cr_settings: vCrSettings };
     (V[t] || vOverview)();
   }
 
@@ -494,9 +495,9 @@
   }
 
   /* ================= CREATOR PROGRAM ================= */
-  var METRICS = [['post_original', 'Post an original post'], ['follow_users', 'Follow people'], ['watch_post', 'Watch posts'], ['like_post', 'Like posts'], ['comment', 'Comment on posts'], ['send_message', 'Send a message'], ['open_app', 'Open the app'], ['set_photo', 'Set a profile photo'], ['set_bio', 'Write a bio'], ['set_interests', 'Pick interests'], ['watch_top', 'Watch a top creator']];
-  var ROUTES = [['home', 'Home feed'], ['compose', 'Create post'], ['friends', 'Friends / follow'], ['challenges', 'Challenges screen'], ['profile', 'My profile'], ['messages', 'Messages'], ['reels', 'Reels'], ['search', 'Search'], ['notifications', 'Notifications'], ['post', 'A specific post (top creator)']];
-  var CR_STATUS = [['pending', 'In progress'], ['qualified', 'Ready for review'], ['approved', 'Approved'], ['rejected', 'Rejected'], ['cancelled', 'Cancelled'], ['', 'All']];
+  var METRICS = [['post_original', 'Post an original post'], ['follow_users', 'Follow people'], ['watch_post', 'Watch posts'], ['like_post', 'Like posts'], ['comment', 'Comment on posts'], ['send_message', 'Send a message'], ['open_app', 'Open the app'], ['set_photo', 'Set a profile photo'], ['set_bio', 'Write a bio'], ['set_interests', 'Pick interests'], ['watch_top', 'Watch a top creator'], ['spend_time', 'Spend minutes in the app']];
+  var ROUTES = [['home', 'Home feed'], ['reels', 'Reels'], ['compose', 'Create post'], ['friends', 'Friends / follow'], ['chats', 'Messages'], ['profile', 'My profile'], ['notifications', 'Notifications'], ['search', 'Search'], ['challenges', 'Challenges screen'], ['profile_photo', 'Profile photo'], ['profile_bio', 'Edit bio'], ['interests', 'Choose interests'], ['creator_apply', 'Creator application']];
+  var CR_STATUS = [['pending', 'In progress'], ['qualified', 'Ready for review'], ['approved', 'Approved'], ['rejected', 'Rejected'], ['cancelled', 'Cancelled'], ['revoked', 'Monetization removed'], ['', 'All']];
   var WHAT_TO_DO = {
     bx: function (x) { return 'Needs ' + n(Math.max(0, x.need - x.value)) + ' more BX. Finish daily and weekly tasks.'; },
     originals: function (x) { return 'Needs ' + Math.max(0, x.need - x.value) + ' more original post(s). Copied videos do not count.'; },
@@ -548,14 +549,14 @@
   function vCrTasks() {
     hq('/creator/templates').then(function (j) {
       S.tpl = {}; j.templates.forEach(function (t) { S.tpl[t.id] = t; });
-      var h = '<div class="acts" style="margin:0 0 12px"><button class="btn p" data-act="cr-newtask">+ Create a task</button><button class="btn" data-act="cr-give">Give a task to one person</button></div><div class="sub" style="margin-bottom:10px">The system already makes tasks every day from these templates. "Drop now" pushes a task to every creator immediately and sends them a notification. Use {topic} or {creator} in a title to fill it in automatically.</div>';
+      var h = '<div class="acts" style="margin:0 0 12px"><button class="btn p" data-act="cr-newtask">+ Create a task</button><button class="btn" data-act="cr-give">Give a task to one person</button></div><div class="sub" style="margin-bottom:10px">The system builds every creator\'s list every day from these tasks. <b>Chance %</b> is how likely a task is to be picked: 100 = every creator, every day; 50 = about half as often as a 100; 0 = never picked automatically. <b>Hide</b> removes it from every creator\'s screen right now. <b>Delete</b> removes it for good. <b>Edit</b> changes what creators already see. "Drop now" pushes a task to every creator immediately with a notification. Use {topic} or {creator} in a title to fill it in automatically.</div>';
       ['daily', 'weekly'].forEach(function (k) {
         var list = j.templates.filter(function (t) { return t.kind === k; });
         h += '<h2>' + (k === 'daily' ? 'Daily tasks' : 'Weekly tasks') + ' (' + list.length + ')</h2>';
         list.forEach(function (t) {
           h += '<div class="row" style="' + (Number(t.active) ? '' : 'opacity:.55') + '"><div class="rowtop"><div><div class="name">' + esc(t.title) + (Number(t.active) ? '' : ' <span class="tag r">off</span>') + '</div><div class="sub">' + esc(t.description || '') + '</div><div class="sub">' +
-            '<span class="tag b">' + esc(t.metric) + ' × ' + n(t.target) + '</span><span class="tag g">+' + n(t.reward) + ' BX</span><span class="tag">opens: ' + esc(t.route) + '</span><span class="tag">' + (t.source === 'admin' ? 'made by you' : 'system') + '</span></div></div>' +
-            '<div class="acts" style="margin:0"><button class="btn p s" data-act="cr-drop" data-id="' + esc(t.id) + '">Drop now</button><button class="btn s" data-act="cr-edit" data-id="' + esc(t.id) + '">Edit</button>' + (Number(t.active) ? '<button class="btn d s" data-act="cr-tdel" data-id="' + esc(t.id) + '">Turn off</button>' : '<button class="btn s" data-act="cr-ton" data-id="' + esc(t.id) + '">Turn on</button>') + '</div></div></div>';
+            '<span class="tag b">' + esc(t.metric) + ' × ' + n(t.target) + '</span><span class="tag g">+' + n(t.reward) + ' BX</span><span class="tag y">' + n(t.weight) + '% chance</span><span class="tag">opens: ' + esc(t.route) + '</span><span class="tag">' + (t.source === 'admin' ? 'made by you' : 'system') + '</span></div></div>' +
+            '<div class="acts" style="margin:0"><button class="btn p s" data-act="cr-drop" data-id="' + esc(t.id) + '">Drop now</button><button class="btn s" data-act="cr-edit" data-id="' + esc(t.id) + '">Edit</button>' + '<button class="btn s" data-act="cr-dup" data-id="' + esc(t.id) + '">Duplicate</button>' + (Number(t.active) ? '<button class="btn s" data-act="cr-tdel" data-id="' + esc(t.id) + '">Hide</button>' : '<button class="btn s" data-act="cr-ton" data-id="' + esc(t.id) + '">Show</button>') + '<button class="btn d s" data-act="cr-trm" data-id="' + esc(t.id) + '" data-name="' + esc(t.title) + '">Delete</button></div></div></div>';
         });
       });
       view(h);
@@ -571,14 +572,14 @@
       { name: 'target', label: 'How many times', type: 'number', value: t.target || 1 },
       { name: 'reward', label: 'BX reward', type: 'number', value: t.reward == null ? 100 : t.reward },
       { name: 'route', label: 'Where the "Go" button opens', type: 'select', options: ROUTES, value: t.route || 'home' },
-      { name: 'weight', label: 'How often the system picks it (1-10)', type: 'number', value: t.weight || 5 }
+      { name: 'weight', label: 'Chance % that it is picked each day (0-100)', type: 'number', value: t.weight == null ? 20 : t.weight }
     ], t.id ? 'Save' : 'Create task', function (v) {
       hq('/creator/templates', 'POST', { id: t.id, kind: v.kind, title: v.title, description: v.description, metric: v.metric, target: Number(v.target), reward: Number(v.reward), route: v.route, weight: Number(v.weight), once: t.once, active: t.id ? Number(t.active) !== 0 : true }).then(function () { toast('Saved'); closeSheet(); render(); }).catch(fail);
     });
   }
   function giveForm(pre) {
     form('Give a task to one person', 'This creates a one-off task only for that person, and sends them a notification.', [
-      { name: 'user', label: 'Username or user id', value: pre || '' },
+      { name: 'user', label: 'Search a creator (type a name or username, then pick)', type: 'userpick', value: pre || '' },
       { name: 'kind', label: 'Type', type: 'select', options: [['daily', 'Daily'], ['weekly', 'Weekly']], value: 'daily' },
       { name: 'title', label: 'Title' }, { name: 'description', label: 'Description', type: 'textarea' },
       { name: 'metric', label: 'What they must do', type: 'select', options: METRICS, value: 'post_original' },
@@ -647,6 +648,39 @@
     ['Daily and weekly tasks', [['daily_count', 'Daily tasks per day'], ['weekly_count', 'Weekly tasks per week'], ['deadline_hour', 'Deadline hour (0-23, local)'], ['tz_offset_min', 'Time zone offset (minutes from UTC)']]],
     ['Bonuses', [['perfect_day_bonus', 'Perfect day bonus (BX)'], ['first_finish_bonus', 'First finisher bonus (BX)']]]
   ];
+  function vCrContent() {
+    hq('/creator/content').then(function (j) {
+      S.crContent = j.content; S.crDefaults = j.defaults; S.crBtns = (j.content.buttons || []).map(function (b) { return Object.assign({}, b); });
+      view('<div class="two"><div class="box" id="cform"></div><div><div class="lab" style="margin:0 0 6px">Live preview (what creators see at the top)</div><div id="cprev"></div></div></div>');
+      drawContent();
+    }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
+  }
+  function colorIn(id, v) { return '<input type="color" id="' + id + '" value="' + esc(v) + '" style="width:64px;height:40px;padding:2px">'; }
+  function drawContent() {
+    var c = S.crContent, f = document.getElementById('cform'); if (!f) return;
+    var h = '<h3>Header</h3><div class="lab">Header text</div><input id="c_ht" value="' + esc(c.header.text) + '"><div class="lab">Header colour</div>' + colorIn('c_hbg', c.header.bg) + '<div class="lab">Header text colour</div>' + colorIn('c_hfg', c.header.fg) +
+      '<h3 style="margin-top:16px">Title and description</h3><div class="lab">Title</div><input id="c_t" value="' + esc(c.title) + '"><div class="lab">Description</div><textarea id="c_d" rows="3">' + esc(c.description) + '</textarea>' +
+      '<h3 style="margin-top:16px">Read more (opens when tapped)</h3><div class="lab">Button name</div><input id="c_rl" value="' + esc(c.readMore.label) + '"><div class="lab">Hidden text shown when opened</div><textarea id="c_rt" rows="5">' + esc(c.readMore.text) + '</textarea>' +
+      '<h3 style="margin-top:16px">Buttons (up to 6)</h3><div class="sub">Link = a web address (https://...) or an app screen: app:reels, app:home, app:compose, app:challenges, app:creator_apply, app:how</div>';
+    S.crBtns.forEach(function (b, i) {
+      h += '<div class="row" style="margin-top:8px"><div class="lab" style="margin:0">Button name</div><input data-b="label" data-i="' + i + '" value="' + esc(b.label) + '"><div class="lab">Link</div><input data-b="url" data-i="' + i + '" value="' + esc(b.url) + '" placeholder="https://... or app:reels"><div class="lab">Colour</div><input type="color" data-b="bg" data-i="' + i + '" value="' + esc(b.bg) + '" style="width:64px;height:40px;padding:2px"><div class="lab">Text colour</div><input type="color" data-b="fg" data-i="' + i + '" value="' + esc(b.fg) + '" style="width:64px;height:40px;padding:2px"><div class="acts"><button class="btn d s" data-act="cr-cdel" data-i="' + i + '">Remove button</button></div></div>';
+    });
+    h += '<div class="acts"><button class="btn" data-act="cr-cadd">+ Add button</button></div><div class="acts" style="margin-top:14px"><button class="btn p" data-act="cr-csave2">Save</button><button class="btn" data-act="cr-creset">Reset to default</button></div>';
+    f.innerHTML = h; drawPreview();
+  }
+  function collectContent() {
+    var g = function (id) { var e = document.getElementById(id); return e ? e.value : ''; }, c = S.crContent;
+    if (!document.getElementById('c_ht')) return;
+    c.header = { text: g('c_ht'), bg: g('c_hbg') || '#1877F2', fg: g('c_hfg') || '#FFFFFF' };
+    c.title = g('c_t'); c.description = g('c_d'); c.readMore = { label: g('c_rl'), text: g('c_rt') };
+    document.querySelectorAll('[data-b]').forEach(function (e) { S.crBtns[Number(e.getAttribute('data-i'))][e.getAttribute('data-b')] = e.value; });
+    c.buttons = S.crBtns.filter(function (b) { return b.label && b.url; });
+  }
+  function drawPreview() {
+    var c = S.crContent, p = document.getElementById('cprev'); if (!p) return;
+    p.innerHTML = '<div style="border:1px solid var(--line);border-radius:16px;overflow:hidden;max-width:380px;background:var(--card)"><div style="background:' + esc(c.header.bg) + ';color:' + esc(c.header.fg) + ';padding:22px 18px;font-weight:800;font-size:20px">' + esc(c.header.text) + '</div><div style="padding:16px"><div style="font-weight:700;font-size:17px">' + esc(c.title) + '</div><div class="sub" style="margin:6px 0 10px;font-size:13px">' + esc(c.description) + '</div><div style="color:var(--acc);font-weight:600;font-size:13px">' + esc(c.readMore.label) + ' &#9662;</div><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">' + (S.crBtns || []).filter(function (b) { return b.label; }).map(function (b) { return '<span style="background:' + esc(b.bg) + ';color:' + esc(b.fg) + ';padding:8px 14px;border-radius:99px;font-weight:600;font-size:13px">' + esc(b.label) + '</span>'; }).join('') + '</div></div></div>';
+  }
+  document.addEventListener('input', function (ev) { if (ev.target.closest && ev.target.closest('#cform')) { collectContent(); drawPreview(); } });
   function vCrSettings() {
     hq('/creator/config').then(function (j) {
       var h = '<div class="sub" style="margin-bottom:10px">Changes apply to everyone straight away. People who already applied keep the window they started with.</div><div class="two">';
@@ -674,6 +708,13 @@
     if (act === 'cr-mf') { S.crMf = el.getAttribute('data-f'); return render(); }
     if (act === 'cr-user-misses') { S.crUser = id || ''; S.crMf = 'all'; S.tab = 'cr_misses'; return shell(); }
     if (act === 'cr-search') { S.crq = document.getElementById('crq').value; return render(); }
+    if (act === 'pick-user') { var pi = sheet.querySelector('[data-pick]'); if (pi) pi.value = el.getAttribute('data-u'); var pb = document.getElementById('pickres'); if (pb) pb.style.display = 'none'; return; }
+    if (act === 'cr-trm') return confirmBox('Delete "' + el.getAttribute('data-name') + '" for good?', 'It disappears from every creator\'s screen right now and cannot come back. Finished history is kept.', 'Delete forever', function () { hq('/creator/templates/' + id + '/remove', 'POST', {}).then(function () { toast('Deleted'); closeSheet(); render(); }).catch(fail); }, true);
+    if (act === 'cr-cadd') { if ((S.crBtns || []).length < 6) { collectContent(); S.crBtns.push({ label: '', url: '', bg: '#1877F2', fg: '#FFFFFF' }); drawContent(); } return; }
+    if (act === 'cr-cdel') { collectContent(); S.crBtns.splice(Number(el.getAttribute('data-i')), 1); return drawContent(); }
+    if (act === 'cr-csave2') { collectContent(); return hq('/creator/content', 'POST', S.crContent).then(function () { toast('Saved - creators see it now'); }).catch(fail); }
+    if (act === 'cr-creset') { S.crContent = JSON.parse(JSON.stringify(S.crDefaults)); S.crBtns = S.crContent.buttons.slice(); return drawContent(); }
+    if (act === 'cr-dup') return hq('/creator/templates/' + id + '/duplicate', 'POST', {}).then(function () { toast('Duplicated - edit the copy'); render(); }).catch(fail);
     if (act === 'cr-newtask') return taskForm();
     if (act === 'cr-edit') return taskForm(S.tpl && S.tpl[id]);
     if (act === 'cr-give') return giveForm(el.getAttribute('data-u'));
@@ -733,7 +774,20 @@
     if (ev.target.getAttribute && ev.target.getAttribute('data-c') && S.crc) { if (ev.target.checked) S.crc[ev.target.getAttribute('data-c')] = 1; else delete S.crc[ev.target.getAttribute('data-c')]; var el2 = document.getElementById('ccn'); if (el2) el2.textContent = Object.keys(S.crc).length + ' country(ies) selected'; }
     if (ev.target.id === 'ba') { var c = document.getElementById('bc'); if (c) c.style.display = ev.target.value === 'country' ? 'block' : 'none'; }
   });
-  document.addEventListener('input', function (ev) { if (ev.target.id === 'ccq') drawCountries(); });
+  var pickT = null;
+  document.addEventListener('input', function (ev) {
+    if (ev.target.id === 'ccq') drawCountries();
+    if (ev.target.getAttribute && ev.target.getAttribute('data-pick')) {
+      var q = ev.target.value.trim(), box = document.getElementById('pickres'); clearTimeout(pickT);
+      if (q.length < 2) { box.style.display = 'none'; return; }
+      pickT = setTimeout(function () {
+        hq('/users?q=' + encodeURIComponent(q) + '&filter=all&page=0').then(function (j) {
+          box.style.display = 'block';
+          box.innerHTML = (j.users || []).slice(0, 8).map(function (u) { return '<div class="row" style="margin:3px;padding:8px;cursor:pointer" data-act="pick-user" data-u="' + esc(u.username) + '"><b>' + esc(nm(u)) + '</b> <span class="sub">@' + esc(u.username) + ' · ' + esc(u.email || '') + '</span></div>'; }).join('') || '<div class="sub" style="padding:8px">No match</div>';
+        }).catch(function () { });
+      }, 250);
+    }
+  });
   document.addEventListener('keydown', function (ev) {
     if (ev.target.id === 'crq' && ev.key === 'Enter') { S.crq = ev.target.value; render(); }
     if (ev.key !== 'Enter') return;

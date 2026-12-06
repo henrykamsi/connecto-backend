@@ -101,6 +101,9 @@ function ensureTables() {
     await run("CREATE TABLE IF NOT EXISTS post_originality (post_id TEXT PRIMARY KEY, user_id TEXT, original INTEGER NOT NULL, dup_of TEXT, created_at INTEGER)");
     await run("CREATE TABLE IF NOT EXISTS user_online (user_id TEXT PRIMARY KEY, seconds INTEGER NOT NULL DEFAULT 0, last_ms INTEGER)");
     await run("CREATE TABLE IF NOT EXISTS online_days (user_id TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY (user_id, day))");
+    await run("CREATE TABLE IF NOT EXISTS creator_events (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, type TEXT NOT NULL, ref TEXT, at INTEGER NOT NULL)");
+    await run("CREATE INDEX IF NOT EXISTS idx_cev ON creator_events(user_id, type, at)");
+    await run("CREATE TABLE IF NOT EXISTS creator_time (user_id TEXT NOT NULL, bucket INTEGER NOT NULL, seconds INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, bucket))");
     try { await run("ALTER TABLE users ADD COLUMN monetization_enabled INTEGER NOT NULL DEFAULT 0"); } catch (e) { /* exists */ }
     await seedTemplates();
     await seedCountries();
@@ -175,6 +178,18 @@ async function sysNotify(userId, type, title, body, data) {
 }
 
 /* ------------------------------ who is a creator ------------------------------ */
+/* every account must have at least ONE sign-in safety net: 2FA, recovery code or security question */
+async function hasSecurity(uid) {
+  try {
+    const a = await one("SELECT enabled FROM user_2fa WHERE user_id=$1", [uid]);
+    if (a && Number(a.enabled) === 1) return true;
+  } catch (e) { /* table may not exist yet */ }
+  try {
+    const r = await one("SELECT rc_lookup, sq_question FROM user_recovery WHERE user_id=$1", [uid]);
+    if (r && (r.rc_lookup || r.sq_question)) return true;
+  } catch (e) { /* ignore */ }
+  return false;
+}
 async function isCreator(uid) {
   const u = await one("SELECT account_type FROM users WHERE id=$1", [uid]);
   if (u && String(u.account_type) === "creator") return true;
@@ -219,7 +234,15 @@ async function measure(uid, ch) {
       }
       return total;
     }
-    case "watch_post": return countSince("post_views", "viewed_at", "user_id", uid, since);
+    case "watch_post": {
+      const db = await countSince("post_views", "viewed_at", "user_id", uid, since);
+      const ev = await one("SELECT COUNT(DISTINCT ref) AS n FROM creator_events WHERE user_id=$1 AND type='watch' AND at>=$2", [uid, since]);
+      return Math.max(db, num(ev && ev.n));
+    }
+    case "spend_time": {
+      const r = await one("SELECT COALESCE(SUM(seconds),0) AS t FROM creator_time WHERE user_id=$1 AND bucket>=$2", [uid, Math.floor(since / 300000) * 300000]);
+      return Math.floor(num(r && r.t) / 60);
+    }
     case "like_post": return countSince("reactions", "created_at", "user_id", uid, since);
     case "comment": return countSince("comments", "created_at", "author_id", uid, since);
     case "send_message": return countSince("messages", "sent_at", "sender_id", uid, since);
@@ -240,9 +263,9 @@ async function measure(uid, ch) {
 function pickWeighted(list, n) {
   const pool = list.slice(); const out = [];
   while (out.length < n && pool.length) {
-    const total = pool.reduce((a, t) => a + Math.max(1, num(t.weight, 5)), 0);
+    const total = pool.reduce((a, t) => a + Math.max(0.01, num(t.weight, 5)), 0);
     let r = Math.random() * total, idx = 0;
-    for (; idx < pool.length; idx++) { r -= Math.max(1, num(pool[idx].weight, 5)); if (r <= 0) break; }
+    for (; idx < pool.length; idx++) { r -= Math.max(0.01, num(pool[idx].weight, 5)); if (r <= 0) break; }
     out.push(pool.splice(Math.min(idx, pool.length - 1), 1)[0]);
   }
   return out;
@@ -276,8 +299,10 @@ async function ensureChallenges(uid) {
   let created = 0;
   const dStart = dayStart(now, off), dKey = dayKey(now, off);
   const wStart = weekStart(now, off), wKey = "W" + dayKey(wStart, off);
-  const haveDaily = await one("SELECT COUNT(*) AS n FROM challenges WHERE user_id=$1 AND kind='daily' AND period_key=$2", [uid, dKey]);
-  if (num(haveDaily && haveDaily.n) === 0) {
+  const haveDaily = (await one("SELECT v FROM creator_cfg WHERE k=$1", ["gen:" + uid + ":" + dKey])) ||
+    (num((await one("SELECT COUNT(*) AS n FROM challenges WHERE user_id=$1 AND kind='daily' AND period_key=$2 AND source IN ('system','admin')", [uid, dKey]))?.n) > 0 ? { v: 1 } : null);
+  if (!haveDaily) {
+    await run("INSERT INTO creator_cfg (k,v) VALUES ($1,'1') ON CONFLICT(k) DO NOTHING", ["gen:" + uid + ":" + dKey]);
     const all = await rows("SELECT * FROM challenge_templates WHERE kind='daily' AND active=1");
     const u = await one("SELECT created_at FROM users WHERE id=$1", [uid]);
     const ageDays = u ? (now - new Date(String(u.created_at).replace(" ", "T") + "Z").getTime()) / DAY : 99;
@@ -289,15 +314,18 @@ async function ensureChallenges(uid) {
       if (!done) setups.push(t);
     }
     chosen.push(...setups.slice(0, 2));
-    // 2) a posting task (new accounts: 2 original posts a day)
+    // 2) the built-in posting task (new accounts: 2 original posts a day)
+    const SYS_POST = ["d_post2", "d_post1", "d_topic"];
     const postT = all.find((x) => x.id === (ageDays < 14 ? "d_post2" : (Math.random() < 0.4 ? "d_topic" : "d_post1")));
     if (postT) chosen.push(postT);
-    // 3) the rest from the pool by weight
+    // 3) everything else by CHANCE %: 100 = every creator, every day; 0 = never picked by the system
     const used = new Set(chosen.map((x) => x.id));
-    const rest = all.filter((x) => Number(x.once) !== 1 && !used.has(x.id) && x.metric !== "post_original");
-    chosen.push(...pickWeighted(rest, Math.max(0, C.daily_count + 1 - chosen.length)));
-    // admin-made daily tasks that are active are always added
-    for (const t of chosen.slice(0, C.daily_count + 2)) {
+    const rest = all.filter((x) => Number(x.once) !== 1 && !used.has(x.id) && !SYS_POST.includes(x.id) && num(x.weight, 5) > 0);
+    const always = rest.filter((x) => num(x.weight, 5) >= 100);
+    const optional = rest.filter((x) => num(x.weight, 5) < 100);
+    chosen.push(...always);
+    chosen.push(...pickWeighted(optional, Math.max(0, C.daily_count + 1 - chosen.length)));
+    for (const t of chosen) {
       const extra = {};
       if (t.id === "d_topic") extra.topic = TOPICS[Math.floor(Math.random() * TOPICS.length)];
       if (t.metric === "watch_top") {
@@ -309,12 +337,15 @@ async function ensureChallenges(uid) {
       await insertChallenge(uid, t, "daily", dKey, dStart, deadline, extra); created++;
     }
   }
-  const haveWeekly = await one("SELECT COUNT(*) AS n FROM challenges WHERE user_id=$1 AND kind='weekly' AND period_key=$2", [uid, wKey]);
-  if (num(haveWeekly && haveWeekly.n) === 0) {
+  const haveWeekly = (await one("SELECT v FROM creator_cfg WHERE k=$1", ["gen:" + uid + ":" + wKey])) ||
+    (num((await one("SELECT COUNT(*) AS n FROM challenges WHERE user_id=$1 AND kind='weekly' AND period_key=$2 AND source IN ('system','admin')", [uid, wKey]))?.n) > 0 ? { v: 1 } : null);
+  if (!haveWeekly) {
+    await run("INSERT INTO creator_cfg (k,v) VALUES ($1,'1') ON CONFLICT(k) DO NOTHING", ["gen:" + uid + ":" + wKey]);
     const all = await rows("SELECT * FROM challenge_templates WHERE kind='weekly' AND active=1");
     const must = all.filter((x) => x.id === "w_posts5");
-    const rest = all.filter((x) => x.id !== "w_posts5");
-    const chosen = must.concat(pickWeighted(rest, Math.max(0, C.weekly_count - must.length)));
+    const rest = all.filter((x) => x.id !== "w_posts5" && num(x.weight, 5) > 0);
+    const always = rest.filter((x) => num(x.weight, 5) >= 100);
+    const chosen = must.concat(always, pickWeighted(rest.filter((x) => num(x.weight, 5) < 100), Math.max(0, C.weekly_count - must.length - always.length)));
     for (const t of chosen) { await insertChallenge(uid, t, "weekly", wKey, wStart, wStart + 7 * DAY + C.deadline_hour * HOUR, null); created++; }
   }
   return created;
@@ -322,13 +353,14 @@ async function ensureChallenges(uid) {
 
 /** Check open challenges, finish the done ones, mark late ones as missed. */
 async function refresh(uid) {
-  const C = await cfg(), now = Date.now();
+  const C = await cfg(), now = Date.now(), completed = [];
   const open = await rows("SELECT * FROM challenges WHERE user_id=$1 AND status='open'", [uid]);
   for (const ch of open) {
     let prog = Number(ch.progress);
     try { prog = await measure(uid, ch); } catch (e) { /* keep old */ }
     if (prog >= Number(ch.target)) {
-      const r = await run("UPDATE challenges SET progress=$2, status='done', done_at=$3 WHERE id=$1 AND status='open'", [ch.id, Number(ch.target), now]);
+      await run("UPDATE challenges SET progress=$2, status='done', done_at=$3 WHERE id=$1 AND status='open'", [ch.id, Number(ch.target), now]);
+      completed.push({ id: ch.id, title: ch.title, reward: Number(ch.reward) });
       await award(uid, ch.reward, "Challenge: " + ch.title, "ch:" + ch.id);
       // first three people to finish this challenge get a bonus
       const firsts = await one("SELECT COUNT(*) AS n FROM challenges WHERE template_id=$1 AND period_key=$2 AND status='done' AND done_at<=$3", [ch.template_id, ch.period_key, now]);
@@ -350,23 +382,138 @@ async function refresh(uid) {
         await sysNotify(uid, "SYSTEM_CHALLENGE", "🌟 Perfect day!", "You finished every daily challenge. +" + C.perfect_day_bonus + " BX bonus.", { route: "challenges" });
     }
   }
+  return completed;
+}
+/* instant check after something the user just did (like, watch, comment, post...) - never slows the request down */
+const lastFast = new Map();
+async function fastRefresh(uid) {
+  try {
+    const t = Date.now();
+    if (t - (lastFast.get(uid) || 0) < 400) return [];
+    lastFast.set(uid, t);
+    if (lastFast.size > 5000) lastFast.clear();
+    const has = await one("SELECT 1 AS x FROM challenges WHERE user_id=$1 AND status='open' LIMIT 1", [uid]);
+    if (!has) return [];
+    return await refresh(uid);
+  } catch (e) { return []; }
 }
 
 function view(ch) {
   const pct = Math.max(0, Math.min(100, Math.round((num(ch.progress) / Math.max(1, num(ch.target, 1))) * 100)));
-  return { id: ch.id, kind: ch.kind, title: ch.title, description: ch.description, target: num(ch.target), progress: Math.min(num(ch.progress), num(ch.target)), percent: pct, remainingPercent: 100 - pct, reward: num(ch.reward), route: ch.route, status: ch.status, deadline: num(ch.deadline), done: ch.status === "done" };
+  return { id: ch.id, kind: ch.kind, title: ch.title, description: ch.description, target: num(ch.target), progress: Math.min(num(ch.progress), num(ch.target)), percent: pct, remainingPercent: 100 - pct, reward: num(ch.reward), route: ch.route, metric: ch.metric, status: ch.status, deadline: num(ch.deadline), done: ch.status === "done" };
 }
+
+/* ------------------------------ screen content the admin edits ------------------------------ */
+const DEFAULT_CONTENT = {
+  header: { text: "Creator Challenges", bg: "#1877F2", fg: "#FFFFFF" },
+  title: "Earn BX every day",
+  description: "Finish your daily and weekly challenges to earn BX. BX is what unlocks content monetization.",
+  readMore: {
+    label: "Read more",
+    text: "Challenges never stop. Even after you are approved for content monetization, your daily and weekly challenges keep coming. Skipping too many of them can turn monetization off again. The BX target you reach is what makes you eligible; staying active is what keeps you eligible."
+  },
+  buttons: [{ label: "How it works", url: "app:how", bg: "#E7F0FF", fg: "#1877F2" }]
+};
+async function getContent() {
+  const r = await one("SELECT v FROM creator_cfg WHERE k='screen_content'");
+  let c = {};
+  try { c = r && r.v ? JSON.parse(r.v) : {}; } catch (e) { c = {}; }
+  return {
+    header: Object.assign({}, DEFAULT_CONTENT.header, c.header || {}),
+    title: c.title != null ? c.title : DEFAULT_CONTENT.title,
+    description: c.description != null ? c.description : DEFAULT_CONTENT.description,
+    readMore: Object.assign({}, DEFAULT_CONTENT.readMore, c.readMore || {}),
+    buttons: Array.isArray(c.buttons) ? c.buttons.slice(0, 6) : DEFAULT_CONTENT.buttons
+  };
+}
+/* ------------------------------ keeping monetization ------------------------------ */
+async function upkeepFor(uid, C) {
+  const app = await one("SELECT * FROM creator_applications WHERE user_id=$1 ORDER BY applied_at DESC LIMIT 1", [uid]);
+  const approved = !!(app && app.status === "approved");
+  const since = Date.now() - C.window_days * DAY;
+  const skipped = num((await one("SELECT COUNT(*) AS n FROM challenges WHERE user_id=$1 AND kind='daily' AND status='missed' AND deadline>=$2 AND COALESCE(admin_decision,'')<>'excused'", [uid, since]))?.n);
+  return { approved, revoked: !!(app && app.status === "revoked"), skipped, maxSkipped: C.max_failed_daily, windowDays: C.window_days,
+    text: approved ? `Monetization stays on only while you keep doing your challenges. You have skipped ${skipped} of ${C.max_failed_daily} allowed daily challenges in the last ${C.window_days} days.` : null };
+}
+async function upkeep() {
+  const C = await cfg();
+  const apps = await rows("SELECT * FROM creator_applications WHERE status='approved' LIMIT 2000");
+  for (const a of apps) {
+    try {
+      const u = await upkeepFor(a.user_id, C);
+      if (u.skipped >= C.max_failed_daily) {
+        const reason = `You skipped ${u.skipped} daily challenges in ${C.window_days} days, so content monetization was turned off. You can apply again.`;
+        await run("UPDATE creator_applications SET status='revoked', cancel_reason=$2 WHERE id=$1 AND status='approved'", [a.id, reason]);
+        try { await run("UPDATE users SET monetization_enabled=0 WHERE id=$1", [a.user_id]); } catch (e) { /* ignore */ }
+        await sysNotify(a.user_id, "SYSTEM_CREATOR", "Content monetization turned off", reason, { route: "creator_apply" });
+      } else if (u.skipped === C.max_failed_daily - 1 && C.max_failed_daily > 1) {
+        const k = "warn:" + a.user_id + ":" + u.skipped;
+        if (!(await one("SELECT v FROM creator_cfg WHERE k=$1", [k]))) {
+          await run("INSERT INTO creator_cfg (k,v) VALUES ($1,'1') ON CONFLICT(k) DO NOTHING", [k]);
+          await sysNotify(a.user_id, "SYSTEM_CREATOR", "⚠️ One more skipped challenge", "Your content monetization will be turned off if you skip one more daily challenge. Open Challenges now.", { route: "challenges" });
+        }
+      }
+    } catch (e) { /* next */ }
+  }
+}
+async function isBadge(uid) {
+  const u = await one("SELECT monetization_enabled FROM users WHERE id=$1", [uid]);
+  if (u && Number(u.monetization_enabled) === 1) return true;
+  return !!(await one("SELECT id FROM creator_applications WHERE user_id=$1 AND status='approved' LIMIT 1", [uid]));
+}
+router.get("/creator/badge/:id", async (req, res) => { try { res.json({ success: true, creator: await isBadge(req.params.id) }); } catch (e) { res.json({ success: true, creator: false }); } });
+router.post("/creator/badges", async (req, res) => {
+  try {
+    const ids = (Array.isArray(req.body && req.body.ids) ? req.body.ids : []).map((x) => String(x)).slice(0, 100), out = [];
+    for (const id of ids) if (await isBadge(id)) out.push(id);
+    res.json({ success: true, creators: out });
+  } catch (e) { res.json({ success: true, creators: [] }); }
+});
+/* public: what the Challenges screen header / text / buttons look like (edited from the dashboard) */
+router.get("/creator/content", async (req, res) => { try { res.json({ success: true, content: await getContent() }); } catch (e) { res.json({ success: true, content: DEFAULT_CONTENT }); } });
+
+/* the app reports something that the server cannot see by itself (watching a reel for 2 seconds) */
+router.post("/creator/event", needAuth, async (req, res) => {
+  try {
+    const b = req.body || {}, type = s(b.type, 20), ref = s(b.postId || b.ref, 80), ms = num(b.ms, 0);
+    if (type === "watch" && ref && ms >= 2000) {
+      const dup = await one("SELECT 1 AS x FROM creator_events WHERE user_id=$1 AND type='watch' AND ref=$2 AND at>=$3", [req.uid, ref, Date.now() - 60000]);
+      if (!dup) await run("INSERT INTO creator_events (id,user_id,type,ref,at) VALUES ($1,$2,'watch',$3,$4)", [uuidv4(), req.uid, ref, Date.now()]);
+    }
+    const completed = await refresh(req.uid);
+    res.json({ success: true, completed });
+  } catch (e) { res.json({ success: true, completed: [] }); }
+});
+/* things the server sees by itself: react to them the moment they happen */
+router.use(async (req, res, next) => {
+  try {
+    const m = req.method;
+    if (m === "GET" || m === "OPTIONS" || m === "HEAD") return next();
+    const pth = req.path;
+    const hit = /^\/posts$/.test(pth) || /\/(react|reacts|reaction|reactions|like|likes)(\/|$)/.test(pth) || /\/comments?$/.test(pth) || /\/follow$/.test(pth) || /^\/(messages|chat\/messages)$/.test(pth) || /\/messages$/.test(pth) || /^\/posts\/[^/]+\/view$/.test(pth);
+    if (!hit) return next();
+    const uid = authUser(req);
+    if (!uid) return next();
+    if (/^\/posts\/[^/]+\/view$/.test(pth) && m === "POST") {
+      const wm = num(req.body && req.body.watchedMs, 0), id = req.params && req.params.id ? req.params.id : pth.split("/")[2];
+      if (wm >= 2000) { try { await ensureTables(); await run("INSERT INTO creator_events (id,user_id,type,ref,at) VALUES ($1,$2,'watch',$3,$4)", [uuidv4(), uid, id, Date.now()]); } catch (e) { /* ignore */ } }
+    }
+    res.on("finish", () => { if (res.statusCode < 400) setTimeout(() => { fastRefresh(uid); }, 150); });
+  } catch (e) { /* never block */ }
+  next();
+});
 
 /* ------------------------------ user endpoints: challenges ------------------------------ */
 router.get("/creator/challenges", needAuth, async (req, res) => {
   try {
     if (!(await isCreator(req.uid))) return res.json({ success: true, enabled: false, message: "Challenges are for Creator accounts." });
+    if (!(await hasSecurity(req.uid))) return res.json({ success: true, enabled: false, needsSecurity: true, message: "Turn on two-step verification, a recovery code or a security question in Settings > Security to use Challenges." });
     await ensureChallenges(req.uid);
     await refresh(req.uid);
     const C = await cfg(), now = Date.now(), off = C.tz_offset_min;
     const dKey = dayKey(now, off), wKey = "W" + dayKey(weekStart(now, off), off);
-    const daily = (await rows("SELECT * FROM challenges WHERE user_id=$1 AND kind='daily' AND period_key=$2 ORDER BY status ASC, reward DESC", [req.uid, dKey])).map(view);
-    const weekly = (await rows("SELECT * FROM challenges WHERE user_id=$1 AND kind='weekly' AND period_key=$2 ORDER BY status ASC, reward DESC", [req.uid, wKey])).map(view);
+    const daily = (await rows("SELECT * FROM challenges WHERE user_id=$1 AND kind='daily' AND (period_key=$2 OR (source='given' AND status='open')) ORDER BY status DESC, reward DESC", [req.uid, dKey])).map(view);
+    const weekly = (await rows("SELECT * FROM challenges WHERE user_id=$1 AND kind='weekly' AND (period_key=$2 OR (source='given' AND status='open')) ORDER BY status DESC, reward DESC", [req.uid, wKey])).map(view);
     const wallet = await balanceOf(req.uid);
     const wEnd = weekStart(now, off) + 7 * DAY;
     const app = await one("SELECT * FROM creator_applications WHERE user_id=$1 ORDER BY applied_at DESC LIMIT 1", [req.uid]);
@@ -374,7 +521,11 @@ router.get("/creator/challenges", needAuth, async (req, res) => {
       success: true, enabled: true, bx: wallet.balance, bxTarget: C.bx_target,
       daily, weekly, weeklyDaysLeft: Math.max(0, Math.ceil((wEnd - now) / DAY)),
       dailyResetsAt: dayStart(now, off) + DAY + C.deadline_hour * HOUR,
-      hasApplication: !!app, applicationStatus: app ? app.status : null
+      hasApplication: !!app, applicationStatus: app ? app.status : null,
+      dailyEndsAt: dayStart(now, off) + DAY + C.deadline_hour * HOUR, weeklyEndsAt: wEnd + C.deadline_hour * HOUR - 0,
+      serverNow: now, approved: !!(app && app.status === "approved"),
+      upkeep: await upkeepFor(req.uid, C),
+      content: await getContent()
     });
   } catch (e) { console.error("[CREATOR] challenges:", e.message); fail(res, 500, "SERVER", "Something went wrong. Please try again."); }
 });
@@ -434,6 +585,8 @@ router.use(["/presence/ping", "/track"], async (req, res, next) => {
       if (r && r.last_ms && now - Number(r.last_ms) <= 120000) add = Math.round((now - Number(r.last_ms)) / 1000);
       await run("INSERT INTO user_online (user_id,seconds,last_ms) VALUES ($1,$2,$3) ON CONFLICT(user_id) DO UPDATE SET seconds=seconds+$2, last_ms=$3", [uid, add, now]);
       await run("INSERT INTO online_days (user_id, day) VALUES ($1,$2) ON CONFLICT DO NOTHING", [uid, dayKey(now, off)]);
+      if (add > 0) await run("INSERT INTO creator_time (user_id,bucket,seconds) VALUES ($1,$2,$3) ON CONFLICT(user_id,bucket) DO UPDATE SET seconds=seconds+$3", [uid, Math.floor(now / 300000) * 300000, add]);
+      res.on("finish", () => { setTimeout(() => { fastRefresh(uid); }, 100); });
     }
   } catch (e) { /* never block the ping */ }
   next();
@@ -510,7 +663,7 @@ router.get("/creator/application", needAuth, async (req, res) => {
   try {
     const a = await one("SELECT * FROM creator_applications WHERE user_id=$1 ORDER BY applied_at DESC LIMIT 1", [req.uid]);
     if (!a) return res.json({ success: true, exists: false });
-    res.json({ success: true, exists: true, id: a.id, status: a.status, appliedAt: num(a.applied_at), reviewNote: a.reviewer_note || null, cancelReason: a.cancel_reason || null, canReapply: ["cancelled", "rejected"].includes(a.status) });
+    res.json({ success: true, exists: true, id: a.id, status: a.status, appliedAt: num(a.applied_at), reviewNote: a.reviewer_note || null, cancelReason: a.cancel_reason || null, canReapply: ["cancelled", "rejected", "revoked"].includes(a.status) });
   } catch (e) { fail(res, 500, "SERVER", "Something went wrong."); }
 });
 router.post("/creator/apply", needAuth, async (req, res) => {
@@ -595,7 +748,7 @@ router.get("/creator/program", needAuth, async (req, res) => {
     res.json({
       success: true, exists: true, status: a.status, extended: Number(a.extended) === 1, daysLeft: left,
       lastChance: Number(a.extended) === 1 && a.status === "pending", items: m.items, bx: m.bx, bxTarget: C.bx_target,
-      cancelReason: a.cancel_reason || null, canReapply: ["cancelled", "rejected"].includes(a.status),
+      cancelReason: a.cancel_reason || null, canReapply: ["cancelled", "rejected", "revoked"].includes(a.status),
       rules: monetizationRules(C), howItWorks: howItWorks(C)
     });
   } catch (e) { console.error("[CREATOR] program:", e.message); fail(res, 500, "SERVER", "Something went wrong."); }
@@ -624,6 +777,7 @@ async function sweep() {
   await run("UPDATE challenges SET status='missed' WHERE status='open' AND deadline < $1", [Date.now()]);
   const apps = await rows("SELECT * FROM creator_applications WHERE status='pending' LIMIT 500");
   for (const a of apps) { try { await evaluate(a); } catch (e) { /* next */ } }
+  try { await upkeep(); } catch (e) { /* next */ }
 }
 if (!process.env.CONNECTO_DISABLE_CRON) {
   const t1 = setInterval(() => ensureTables().then(dailyDrop).catch((e) => console.error("[CREATOR] drop:", e.message)), 20 * MIN);
@@ -696,21 +850,34 @@ function admin(r, H) {
   post("/hq/creator/templates", async (req, res) => {
     const b = req.body || {}, id = s(b.id, 60) || ("a_" + crypto.randomBytes(4).toString("hex"));
     const kind = b.kind === "weekly" ? "weekly" : "daily";
-    const metrics = ["post_original", "follow_users", "watch_post", "like_post", "comment", "send_message", "open_app", "set_photo", "set_bio", "set_interests", "watch_top"];
+    const metrics = ["post_original", "follow_users", "watch_post", "like_post", "comment", "send_message", "open_app", "set_photo", "set_bio", "set_interests", "watch_top", "spend_time"];
     const metric = metrics.includes(b.metric) ? b.metric : "open_app";
     await run(
       `INSERT INTO challenge_templates (id,kind,title,description,metric,target,reward,route,params,active,weight,once,source,created_at)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
        ON CONFLICT(id) DO UPDATE SET kind=$2,title=$3,description=$4,metric=$5,target=$6,reward=$7,route=$8,params=$9,active=$10,weight=$11,once=$12`,
       [id, kind, s(b.title, 140) || "New challenge", s(b.description, 300), metric, Math.max(1, num(b.target, 1)), Math.max(0, num(b.reward, 100)), s(b.route, 60) || "home", b.params ? JSON.stringify(b.params) : null,
-        b.active === false || b.active === 0 ? 0 : 1, Math.max(1, num(b.weight, 5)), b.once ? 1 : 0, (await one("SELECT source FROM challenge_templates WHERE id=$1", [id]))?.source || "admin", Date.now()]
+        b.active === false || b.active === 0 ? 0 : 1, Math.max(0, Math.min(100, num(b.weight, 5))), b.once ? 1 : 0, (await one("SELECT source FROM challenge_templates WHERE id=$1", [id]))?.source || "admin", Date.now()]
     );
-    res.json({ success: true, id });
+    // push the change to tasks users already have (so editing really edits what they see)
+    const t2 = await one("SELECT * FROM challenge_templates WHERE id=$1", [id]);
+    let changed = 0;
+    if (t2) {
+      if (!Number(t2.active)) { await run("DELETE FROM challenges WHERE template_id=$1 AND status='open'", [id]); }
+      else {
+        const hasHole = /\{(topic|creator)\}/.test(t2.title);
+        await run("UPDATE challenges SET description=$2, metric=$3, target=$4, reward=$5, route=$6" + (hasHole ? "" : ", title=$7") + " WHERE template_id=$1 AND status='open'",
+          hasHole ? [id, t2.description || "", t2.metric, t2.target, t2.reward, t2.route] : [id, t2.description || "", t2.metric, t2.target, t2.reward, t2.route, t2.title]);
+        changed = num((await one("SELECT COUNT(*) AS n FROM challenges WHERE template_id=$1 AND status='open'", [id]))?.n);
+      }
+    }
+    res.json({ success: true, id, updatedForUsers: changed });
   });
   post("/hq/creator/templates/:id/drop", async (req, res) => {
     // push this task to every creator right now (today's list or this week's list) and notify them
     const t = await one("SELECT * FROM challenge_templates WHERE id=$1", [req.params.id]);
     if (!t) return res.status(404).json({ success: false, message: "Template not found" });
+    if (!Number(t.active)) return res.status(400).json({ success: false, message: "This task is turned off. Turn it on first." });
     const C = await cfg(), now = Date.now(), off = C.tz_offset_min;
     const daily = t.kind === "daily";
     const start = daily ? dayStart(now, off) : weekStart(now, off);
@@ -722,7 +889,7 @@ function admin(r, H) {
       try {
         const extra = {};
         if (t.metric === "watch_top") { const top = await topCreatorFor(u.id); if (!top) continue; extra.creator = top.name; extra.params = { authorId: top.authorId, postId: top.postId }; }
-        await insertChallenge(u.id, Object.assign({}, t, { source: "admin" }), t.kind, key, start, deadline, extra);
+        await insertChallenge(u.id, Object.assign({}, t, { source: "drop" }), t.kind, key, now, deadline, extra);
         await sysNotify(u.id, "CHALLENGE", "New challenge dropped 🎯", t.title.replace("{topic}", "").replace("{creator}", "a top creator"), { route: "challenges" });
         n++;
       } catch (e) { /* next */ }
@@ -731,7 +898,33 @@ function admin(r, H) {
   });
   post("/hq/creator/templates/:id/delete", async (req, res) => {
     await run("UPDATE challenge_templates SET active=0 WHERE id=$1", [req.params.id]);
+    await run("DELETE FROM challenges WHERE template_id=$1 AND status='open'", [req.params.id]);   // disappears from every user's screen
     res.json({ success: true });
+  });
+  post("/hq/creator/templates/:id/duplicate", async (req, res) => {
+    const t = await one("SELECT * FROM challenge_templates WHERE id=$1", [req.params.id]);
+    if (!t) return res.status(404).json({ success: false, message: "Template not found" });
+    const id = "t_" + crypto.randomBytes(4).toString("hex");
+    await run("INSERT INTO challenge_templates (id,kind,title,description,metric,target,reward,route,active,weight,once,source,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,1,$9,0,'admin',$10)",
+      [id, t.kind, s(t.title, 130) + " (copy)", t.description || "", t.metric, t.target, t.reward, t.route, t.weight, Date.now()]);
+    res.json({ success: true, id });
+  });
+  post("/hq/creator/templates/:id/remove", async (req, res) => {
+    await run("DELETE FROM challenges WHERE template_id=$1 AND status='open'", [req.params.id]);
+    await run("DELETE FROM challenge_templates WHERE id=$1", [req.params.id]);
+    res.json({ success: true });
+  });
+  get("/hq/creator/content", async (req, res) => { res.json({ success: true, content: await getContent(), defaults: DEFAULT_CONTENT }); });
+  post("/hq/creator/content", async (req, res) => {
+    const b = req.body || {}, col = (v, d) => (/^#[0-9a-fA-F]{6}$/.test(String(v || "")) ? String(v) : d);
+    const c = {
+      header: { text: s(b.header && b.header.text, 80), bg: col(b.header && b.header.bg, "#1877F2"), fg: col(b.header && b.header.fg, "#FFFFFF") },
+      title: s(b.title, 120), description: s(b.description, 600),
+      readMore: { label: s(b.readMore && b.readMore.label, 30) || "Read more", text: s(b.readMore && b.readMore.text, 3000) },
+      buttons: (Array.isArray(b.buttons) ? b.buttons : []).slice(0, 6).map((x) => ({ label: s(x.label, 30), url: s(x.url, 300), bg: col(x.bg, "#1877F2"), fg: col(x.fg, "#FFFFFF") })).filter((x) => x.label && x.url)
+    };
+    await run("INSERT INTO creator_cfg (k,v) VALUES ('screen_content',$1) ON CONFLICT(k) DO UPDATE SET v=$1", [JSON.stringify(c)]);
+    res.json({ success: true, content: await getContent() });
   });
 
   get("/hq/creator/config", async (req, res) => { cfgCache.at = 0; res.json({ success: true, config: await cfg(), defaults: DEFAULT_CFG }); });
@@ -789,13 +982,16 @@ function admin(r, H) {
     const b = req.body || {};
     const u = (await one("SELECT id, username FROM users WHERE id=$1 OR lower(username)=lower($1) LIMIT 1", [s(b.user, 80)]));
     if (!u) return res.status(404).json({ success: false, message: "User not found" });
-    const metrics = ["post_original", "follow_users", "watch_post", "like_post", "comment", "send_message", "open_app", "set_photo", "set_bio", "set_interests", "watch_top"];
+    if (!(await isCreator(u.id))) return res.status(400).json({ success: false, message: "@" + u.username + " is not a Creator yet (no application), so they have no Challenges screen. Tasks can only be given to creators." });
+    const metrics = ["post_original", "follow_users", "watch_post", "like_post", "comment", "send_message", "open_app", "set_photo", "set_bio", "set_interests", "watch_top", "spend_time"];
     const metric = metrics.includes(b.metric) ? b.metric : "open_app";
     const C = await cfg(), now = Date.now();
     const hours = Math.max(1, num(b.hours, 24));
     const t = { id: "g_" + crypto.randomBytes(4).toString("hex"), title: s(b.title, 140) || "A task for you", description: s(b.description, 300), metric, target: Math.max(1, num(b.target, 1)), reward: Math.max(0, num(b.reward, 100)), route: s(b.route, 60) || "home", source: "admin" };
     const kind = b.kind === "weekly" ? "weekly" : "daily";
-    await insertChallenge(u.id, t, kind, "G" + t.id, now, now + hours * HOUR);
+    t.source = "given";
+    const gKey = kind === "weekly" ? "W" + dayKey(weekStart(now, C.tz_offset_min), C.tz_offset_min) : dayKey(now, C.tz_offset_min);
+    await insertChallenge(u.id, t, kind, gKey, now, now + hours * HOUR);
     await sysNotify(u.id, "CHALLENGE", "A new challenge for you 🎯", t.title, { route: "challenges" });
     res.json({ success: true, userId: u.id, username: u.username });
   });
@@ -813,4 +1009,4 @@ function admin(r, H) {
   });
 }
 
-module.exports = { router, admin, ensureTables, ensureChallenges, refresh, dailyDrop, sweep, award, evaluate, isOriginalPost, _test: { measure, eligibility, programMetrics, cfg, DEFAULT_CFG } };
+module.exports = { router, admin, ensureTables, ensureChallenges, refresh, upkeep, fastRefresh, getContent, isBadge, dailyDrop, sweep, award, evaluate, isOriginalPost, _test: { measure, eligibility, programMetrics, cfg, DEFAULT_CFG } };
