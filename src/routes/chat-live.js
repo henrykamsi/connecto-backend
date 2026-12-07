@@ -21,6 +21,9 @@ const realtime = require('../websocket/realtime');
 
 const router = express.Router();
 
+// photos / videos / voice notes (separate file; text sending below is untouched)
+try { router.use('/media', require('./chatmedia').router); } catch (e) { console.error('[CHATMEDIA] mount:', e.message); }
+
 // Make sure the optional columns exist (harmless if they already do).
 (async () => {
   for (const col of ['seen_at', 'received_at', 'delivered_at', 'read_at', 'edited_at']) {

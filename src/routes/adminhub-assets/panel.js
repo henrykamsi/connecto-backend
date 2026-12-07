@@ -73,7 +73,7 @@
   var TABS = [
     ['#', 'Command center'], ['overview', 'Overview'], ['health', 'System check'],
     ['#', 'Creator program'], ['cr_overview', 'Creator overview'], ['cr_apps', 'Applications'], ['cr_tasks', 'Tasks'], ['cr_people', 'Task performance'], ['cr_board', 'Leaderboard'], ['cr_misses', 'Skipped challenges'], ['cr_content', 'Challenge screen text'], ['cr_countries', 'Eligible countries'], ['cr_settings', 'Rules & BX'],
-    ['#', 'People & content'], ['users', 'Users'], ['appeals', 'Appeal requests'], ['contact', 'Contact messages'], ['posts', 'Posts'], ['comments', 'Comments'], ['reports', 'Reports'], ['suspicious', 'Suspicious'],
+    ['#', 'People & content'], ['users', 'Users'], ['appeals', 'Appeal requests'], ['contact', 'Contact messages'], ['chatmedia', 'Chat media'], ['posts', 'Posts'], ['comments', 'Comments'], ['reports', 'Reports'], ['suspicious', 'Suspicious'],
     ['#', 'Communicate'], ['messages', 'Messages'],
     ['#', 'Control'], ['switches', 'Switches & versions'], ['safety', 'Safety'], ['geo', 'Locations'], ['live', 'Live'],
     ['#', 'Admin'], ['credentials', 'Credentials'], ['orgs', 'Organizations'], ['audit', 'Audit']
@@ -81,7 +81,7 @@
   var TITLES = { overview: ['Overview', 'Users, growth, content and traffic at a glance'], health: ['System check', 'Live test that blocks, switches and logout are enforced'],
     cr_overview: ['Creator overview', 'How the creator program is doing'], cr_apps: ['Creator applications', 'Who applied, what they meet, what they still need'], cr_tasks: ['Creator tasks', 'Daily and weekly challenges - create, edit and drop them'],
     cr_people: ['Task performance', 'Who completes their tasks and who does not'], cr_board: ['Leaderboard', 'BX ranking of creators'], cr_content: ['Challenge screen text', 'Header, title, description, read-more and buttons that creators see'], cr_misses: ['Skipped challenges', 'Approve (excuse) or decline missed tasks'], cr_countries: ['Eligible countries', 'Where people can apply to become a creator'], cr_settings: ['Rules & BX', 'Targets, thresholds and rewards'],
-    appeals: ['Appeal requests', 'People who are blocked or suspended asking to be let back in'], contact: ['Contact messages', 'Messages people sent from inside the app'],
+    appeals: ['Appeal requests', 'People who are blocked or suspended asking to be let back in'], contact: ['Contact messages', 'Messages people sent from inside the app'], chatmedia: ['Chat media', 'Voice notes, photos and videos sent inside chats'],
     users: ['Users', 'Find and manage any account'], posts: ['Posts', 'Review, boost or limit posts'], comments: ['Comments', 'Search and remove comments'], reports: ['Reports', 'What people reported'], suspicious: ['Suspicious activity', 'Accounts that look hacked or abusive'],
     messages: ['Messages', 'Broadcast to everyone or a group'], switches: ['Switches & versions', 'Turn parts of the app on or off, banner, maintenance and forced updates'], safety: ['Safety', 'Blocked words and filters'], geo: ['Locations', 'Where users are'], live: ['Live activity', 'What is happening right now'],
     credentials: ['Credentials', 'Service keys'], orgs: ['Organizations', 'Brand and group accounts'], audit: ['Audit log', 'Everything admins did'] };
@@ -95,7 +95,7 @@
     var t = S.tab;
     document.querySelectorAll('.nav button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-tab') === t); });
     view('<div class="mut">Loading...</div>');
-    var V = { overview: vOverview, users: vUsers, appeals: vAppeals, contact: vContact, posts: vPosts, reports: vReports, messages: vMessages, safety: vSafety, orgs: vOrgs, switches: vSwitches, audit: vAudit, health: vHealth, suspicious: vSuspicious, comments: vComments, geo: vGeo, credentials: vCreds, live: vLive,
+    var V = { overview: vOverview, users: vUsers, appeals: vAppeals, contact: vContact, chatmedia: vChatMedia, posts: vPosts, reports: vReports, messages: vMessages, safety: vSafety, orgs: vOrgs, switches: vSwitches, audit: vAudit, health: vHealth, suspicious: vSuspicious, comments: vComments, geo: vGeo, credentials: vCreds, live: vLive,
       cr_overview: vCrOverview, cr_apps: vCrApps, cr_tasks: vCrTasks, cr_people: vCrPeople, cr_board: vCrBoard, cr_misses: vCrMisses, cr_content: vCrContent, cr_countries: vCrCountries, cr_settings: vCrSettings };
     (V[t] || vOverview)();
   }
@@ -352,6 +352,24 @@
       view(h);
     }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
   }
+
+  /* ---------------- chat media ---------------- */
+  function vChatMedia() {
+    hq('/chat-media').then(function (j) {
+      function mb(b) { return (b / 1048576).toFixed(1) + ' MB'; }
+      var st = j.stats, c = j.config;
+      var h = '<div class="row"><div class="name">Users are told: </div><div class="sub">' + esc(j.notice) + '</div></div>';
+      [['voice', 'Voice notes'], ['image', 'Chat photos'], ['video', 'Chat videos']].forEach(function (k) {
+        var x = st[k[0]];
+        h += '<div class="row"><div class="name">' + k[1] + '</div><div class="sub">' + x.files + ' stored (' + mb(x.bytes) + ') · ' + x.cleared + ' already cleared · auto-delete after ' + (c[k[0] + '_days'] ? c[k[0] + '_days'] + ' days' : 'never') + '</div>' +
+          '<div class="acts"><button class="btn d s" data-act="cm-wipe" data-id="' + k[0] + '">Delete all ' + k[1].toLowerCase() + '</button></div></div>';
+      });
+      h += '<div class="row"><div class="name">Automatic clean-up and switch</div><div class="sub">Sending files in chat is ' + (c.enabled ? 'ON' : 'OFF') + '.</div>' +
+        '<div class="acts"><button class="btn p s" data-act="cm-config">Set auto-delete days</button><button class="btn s" data-act="cm-toggle">' + (c.enabled ? 'Switch file sending OFF' : 'Switch file sending ON') + '</button></div></div>';
+      view(h);
+    }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
+  }
+  window.__cmCfg = null;
 
   /* ---------------- appeals + contact ---------------- */
   function vAppeals() {
@@ -733,6 +751,9 @@
     if (act === 'submit') { if (formCb) formCb(); return; }
     if (act === 'tab') { S.tab = el.getAttribute('data-tab'); return render(); }
     if (act === 'refresh') return render();
+    if (act === 'cm-wipe') { var nm = { voice: 'voice notes', image: 'chat photos', video: 'chat videos' }[id]; return confirmBox('Delete all ' + nm + '?', 'Every ' + nm + ' file is removed from storage for everybody. In chats people will see ' + (id === 'voice' ? '"Voice record cleared"' : 'that the file was removed') + '. This cannot be undone.', 'Delete all', function () { hq('/chat-media/wipe', 'POST', { kind: id }).then(function (r) { toast('Cleared ' + r.cleared + ' file(s)'); render(); }).catch(fail); }, true); }
+    if (act === 'cm-toggle') { return hq('/chat-media').then(function (j) { return hq('/chat-media/config', 'POST', { enabled: j.config.enabled ? 0 : 1 }); }).then(function () { toast('Saved'); render(); }).catch(fail); }
+    if (act === 'cm-config') { return hq('/chat-media').then(function (j) { var c = j.config; return form('Auto-delete chat files', 'Files older than this many days are deleted automatically. Use 0 to keep them.', [{ name: 'image_days', label: 'Photos (days)', value: String(c.image_days) }, { name: 'video_days', label: 'Videos (days)', value: String(c.video_days) }, { name: 'voice_days', label: 'Voice notes (days)', value: String(c.voice_days) }], 'Save', function (v) { hq('/chat-media/config', 'POST', { image_days: v.image_days, video_days: v.video_days, voice_days: v.voice_days }).then(function () { toast('Saved'); render(); }).catch(fail); }); }).catch(fail); }
     if (act === 'apfilter') { S.apStatus = el.getAttribute('data-f'); return render(); }
     if (act === 'ap-approve') return confirmBox('Approve this appeal?', 'The block or suspension is removed and they can log in again.', 'Approve', function () { hq('/appeals/' + id + '/decision', 'POST', { action: 'approve' }).then(function () { toast('Approved. They can log in again'); render(); }).catch(fail); });
     if (act === 'ap-decline') return form('Decline this appeal', 'The restriction stays. They can appeal again tomorrow.', [{ name: 'note', label: 'Note for your records (optional)' }], 'Decline', function (v) { hq('/appeals/' + id + '/decision', 'POST', { action: 'decline', note: v.note }).then(function () { toast('Declined'); render(); }).catch(fail); }, true);

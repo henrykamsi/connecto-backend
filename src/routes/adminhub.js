@@ -762,6 +762,7 @@ router.get("/" + PANEL_SLUG + "/app.js", (req, res) => {
 /* v2 extras */
 require("./adminhub2")(router, { adminAuth, audit, wrap, rows, one, s, num, iso, nowIso, expiryFor, forget, userLabel, getMeta, setMeta, cache, flags, userState, canon, KEYS, PANEL_SLUG, sec });
 try { router.use(require("./hub").router); } catch (e) { console.error("[HUB] hook:", e.message); }
+try { require("./chatmedia").admin(router, { adminAuth, wrap, audit }); } catch (e) { console.error("[CHATMEDIA] admin hook:", e.message); }
 try { const b2 = require("./batch2"); router.use(b2.router); b2.admin(router, { adminAuth, wrap, audit, forget, one }); } catch (e) { console.error("[BATCH2] hook:", e.message); }
 try { require("./creator").admin(router, { adminAuth, wrap, audit }); } catch (e) { console.error("[CREATOR] admin hook:", e.message); }
 if (sec) { sec.setChangeHook((uid) => forget(uid)); router.use("/", sec.router); }
