@@ -226,36 +226,44 @@ router.get("/security/center", needAuth, async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, error: e.message }); }
 });
 
+/* Check ONE security step for a user. Used by the proof route and by "I can't access this device". */
+async function verifyStep(uid, method, b) {
+  b = b || {};
+  const fail = (status, error, message) => ({ ok: false, status, error, message });
+  if (method === "authenticator") {
+    const tf = lazy("./twofa"); const row = tf && await tf.getRow(uid);
+    if (!row || Number(row.enabled) !== 1) return fail(400, "NOT_ON", "The authenticator is not turned on.");
+    return tf.withUserLock(uid, async () => {
+      const v = await tf.verifyForUser(uid, tf.decrypt(row.secret_enc), b.code, Number(row.last_step));
+      if (!v.ok) return fail(v.status || 400, "WRONG_CODE", "That code is not right or has expired.");
+      await run("UPDATE user_2fa SET last_step=$2 WHERE user_id=$1", [uid, v.step]);
+      return { ok: true };
+    });
+  }
+  if (method === "recovery") {
+    const rc = lazy("./recovery"); const r = await one("SELECT rc_lookup FROM user_recovery WHERE user_id=$1", [uid]);
+    if (!r || !r.rc_lookup) return fail(400, "NOT_ON", "You have no recovery code.");
+    if (!rc || rc.codeLookup(b.code) !== r.rc_lookup) return fail(400, "WRONG_CODE", "That recovery code is not right.");
+    return { ok: true };
+  }
+  if (method === "question") {
+    const rc = lazy("./recovery"); const r = await one("SELECT sq_answer_hash FROM user_recovery WHERE user_id=$1", [uid]);
+    if (!r || !r.sq_answer_hash) return fail(400, "NOT_ON", "You have no security question.");
+    let okA = false; try { okA = !!rc && await bcrypt.compare(rc.normAnswer(b.answer), r.sq_answer_hash); } catch (e) { okA = false; }
+    if (!okA) return fail(400, "WRONG_ANSWER", "That answer is not right.");
+    return { ok: true };
+  }
+  return fail(400, "BAD_METHOD", "Unknown step.");
+}
+
 /* Pass ONE of your security steps -> get a 5 minute proof that allows turning things off */
 router.post("/security/proof", needAuth, async (req, res) => {
   try {
     if (limited("proof:" + req.uid, 10, 15 * 60000)) return res.status(429).json({ success: false, error: "TOO_MANY", message: "Too many tries. Please wait a few minutes." });
     const b = req.body || {}, method = s(b.method, 20);
-    if (method === "authenticator") {
-      const tf = lazy("./twofa"); const row = tf && await tf.getRow(req.uid);
-      if (!row || Number(row.enabled) !== 1) return res.status(400).json({ success: false, error: "NOT_ON", message: "The authenticator is not turned on." });
-      const out = await tf.withUserLock(req.uid, async () => {
-        const v = await tf.verifyForUser(req.uid, tf.decrypt(row.secret_enc), b.code, Number(row.last_step));
-        if (!v.ok) return { status: v.status || 400, body: { success: false, error: "WRONG_CODE", message: "That code is not right or has expired." } };
-        await run("UPDATE user_2fa SET last_step=$2 WHERE user_id=$1", [req.uid, v.step]);
-        return { status: 200, body: { success: true, proof: newProof(req.uid, method) } };
-      });
-      return res.status(out.status).json(out.body);
-    }
-    if (method === "recovery") {
-      const rc = lazy("./recovery"); const r = await one("SELECT rc_lookup FROM user_recovery WHERE user_id=$1", [req.uid]);
-      if (!r || !r.rc_lookup) return res.status(400).json({ success: false, error: "NOT_ON", message: "You have no recovery code." });
-      if (!rc || rc.codeLookup(b.code) !== r.rc_lookup) return res.status(400).json({ success: false, error: "WRONG_CODE", message: "That recovery code is not right." });
-      return res.json({ success: true, proof: newProof(req.uid, method) });
-    }
-    if (method === "question") {
-      const rc = lazy("./recovery"); const r = await one("SELECT sq_answer_hash FROM user_recovery WHERE user_id=$1", [req.uid]);
-      if (!r || !r.sq_answer_hash) return res.status(400).json({ success: false, error: "NOT_ON", message: "You have no security question." });
-      let okA = false; try { okA = !!rc && await bcrypt.compare(rc.normAnswer(b.answer), r.sq_answer_hash); } catch (e) { okA = false; }
-      if (!okA) return res.status(400).json({ success: false, error: "WRONG_ANSWER", message: "That answer is not right." });
-      return res.json({ success: true, proof: newProof(req.uid, method) });
-    }
-    res.status(400).json({ success: false, error: "BAD_METHOD" });
+    const v = await verifyStep(req.uid, method, b);
+    if (!v.ok) return res.status(v.status).json({ success: false, error: v.error, message: v.message });
+    res.json({ success: true, proof: newProof(req.uid, method) });
   } catch (e) { res.status(500).json({ success: false, error: "SERVER_ERROR", message: e.message }); }
 });
 
@@ -389,4 +397,4 @@ function admin(r, d) {
   }));
 }
 
-module.exports = { router, admin, ensureTables, hasSecurity, methods, consumeProof, _test: { purgeUser, currentRestriction, limited } };
+module.exports = { router, admin, ensureTables, hasSecurity, methods, consumeProof, verifyStep, _test: { purgeUser, currentRestriction, limited } };

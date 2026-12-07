@@ -53,11 +53,12 @@ function needHub(req, res, next) {
 router.post("/hub/login", needAuth, async (req, res) => {
   try {
     if (limited("hub:" + req.uid, 6, 15 * 60000)) return res.status(429).json({ success: false, error: "TOO_MANY", message: "Too many tries. Please wait a few minutes." });
-    const email = String((req.body && req.body.email) || "").trim().toLowerCase();
+    const email = String((req.body && (req.body.email || req.body.username || req.body.identifier)) || "").trim().toLowerCase();
     const pw = String((req.body && req.body.password) || "");
-    const u = await one("SELECT email, password_hash FROM users WHERE id=$1", [req.uid]);
+    const u = await one("SELECT email, username, password_hash FROM users WHERE id=$1", [req.uid]);
     let ok = false;
-    if (u && u.password_hash && email && String(u.email || "").toLowerCase() === email) {
+    /* one hub = one account: the email or username must belong to the account signed in on this phone */
+    if (u && u.password_hash && email && (String(u.email || "").toLowerCase() === email || String(u.username || "").toLowerCase() === email)) {
       try { ok = await bcrypt.compare(pw, u.password_hash); } catch (e) { ok = false; }
     }
     if (!ok) return res.status(401).json({ success: false, error: "BAD_CREDENTIALS", message: "Email or password is not correct." });

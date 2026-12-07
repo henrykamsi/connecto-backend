@@ -29,7 +29,7 @@ const { notify } = require("../services/notifications");
 
 const TRUST_DAYS = 5;
 const DECLINE_HOURS = 24;
-const REQUEST_TTL_MS = 3 * 60 * 1000; /* a login request lives for 3 minutes */
+const REQUEST_TTL_MS = 10 * 60 * 1000; /* a login request lives for 10 minutes */
 const SYSTEM_TITLE = "Connecto System Notification";
 
 /* ---------- small crypto helpers (same key as 2FA when present) ---------- */
@@ -79,6 +79,9 @@ function ensureTables() {
            request_id TEXT PRIMARY KEY, code_hash TEXT NOT NULL, expires_at INTEGER NOT NULL,
            attempts INTEGER NOT NULL DEFAULT 0, sends INTEGER NOT NULL DEFAULT 0, last_sent INTEGER NOT NULL DEFAULT 0)`
       );
+      for (const col of ["second_ok INTEGER DEFAULT 0", "resends INTEGER DEFAULT 0", "step_tries INTEGER DEFAULT 0", "last_sent INTEGER DEFAULT 0"]) {
+        try { await run("ALTER TABLE device_requests ADD COLUMN " + col); } catch (e) { /* already there */ }
+      }
       console.log("[DEVICE] tables ready");
     })().catch((e) => {
       ready = null;
@@ -212,7 +215,7 @@ function gate(req, res, next) {
           userId,
           type: "SYSTEM_DEVICE_LOGIN",
           title: SYSTEM_TITLE,
-          body: "Someone is trying to log in to your account from " + d.label + " near " + location + ". Open the Notification Hub to answer. This request expires in 3 minutes.",
+          body: "Someone is trying to log in to your account from " + d.label + " near " + location + ". Open the Notification Hub to answer. This request expires in 10 minutes.",
           targetType: "device_request",
           targetId: requestId,
           data: { requestId, device: d.label, location, ip: d.ip, actions: "was_me,wasnt_me" }
@@ -267,6 +270,7 @@ router.post("/auth/device-approval/poll", async (req, res) => {
       const payload = JSON.parse(decrypt(row.payload_enc));
       await run("UPDATE device_requests SET status='released', payload_enc=NULL WHERE id=$1", [row.id]);
       await touchTrusted(row.user_id, { id: row.device_id, label: row.label, ip: row.ip }, row.location);
+      if (Number(row.second_ok) === 1) req._twofaPass = true; /* they just proved it with a security step */
       return res.json(payload);
     }
     return res.json({ success: false, status: row.status });
@@ -274,6 +278,76 @@ router.post("/auth/device-approval/poll", async (req, res) => {
     console.error("[DEVICE] poll:", e.message);
     res.status(500).json({ success: false, error: "POLL_FAILED" });
   }
+});
+
+/* ------------------------------------------------------------------
+ * "I can't access this device" (on the NEW phone)
+ *   options  -> which security steps this account has turned on
+ *   second-step -> pass ONE of them and this login is let in (no other device needed)
+ *   resend   -> send the request to the Notification Hub of the other devices again
+ * ------------------------------------------------------------------ */
+async function pendingFor(requestId, pollToken) {
+  const r = await query("SELECT * FROM device_requests WHERE id=$1 LIMIT 1", [String(requestId || "")]);
+  const row = r.rows[0];
+  if (!row || row.poll_hash !== sha(pollToken || "")) return { code: 404, error: "NOT_FOUND" };
+  if (row.status !== "pending") return { code: 409, error: "REQUEST_" + String(row.status).toUpperCase() };
+  if (Number(row.expires_at) < Date.now()) {
+    await run("UPDATE device_requests SET status='expired', payload_enc=NULL WHERE id=$1", [row.id]);
+    return { code: 410, error: "REQUEST_EXPIRED" };
+  }
+  return { row };
+}
+
+router.post("/auth/device-approval/second-step/options", async (req, res) => {
+  try {
+    await ensureTables();
+    const p = await pendingFor(req.body && req.body.requestId, req.body && req.body.pollToken);
+    if (p.error) return res.status(p.code).json({ success: false, error: p.error });
+    const b2 = require("./batch2");
+    const m = await b2.methods(p.row.user_id);
+    const q = await query("SELECT sq_question FROM user_recovery WHERE user_id=$1", [p.row.user_id]).then((x) => x.rows[0]).catch(() => null);
+    res.json({ success: true, authenticator: m.twofa, recoveryCode: m.recoveryCode, securityQuestion: m.securityQuestion, question: m.securityQuestion && q ? q.sq_question : null, none: !(m.twofa || m.recoveryCode || m.securityQuestion) });
+  } catch (e) { res.status(500).json({ success: false, error: "FAILED" }); }
+});
+
+router.post("/auth/device-approval/second-step", async (req, res) => {
+  try {
+    await ensureTables();
+    const body = req.body || {};
+    const p = await pendingFor(body.requestId, body.pollToken);
+    if (p.error) return res.status(p.code).json({ success: false, error: p.error });
+    const row = p.row;
+    if (Number(row.step_tries) >= 6) return res.status(429).json({ success: false, error: "TOO_MANY", message: "Too many wrong tries. Log in again to get a new request." });
+    const method = String(body.method || "").slice(0, 20);
+    const v = await require("./batch2").verifyStep(row.user_id, method, body);
+    if (!v.ok) {
+      await run("UPDATE device_requests SET step_tries=COALESCE(step_tries,0)+1 WHERE id=$1", [row.id]);
+      const left = Math.max(0, 5 - Number(row.step_tries));
+      return res.status(400).json({ success: false, error: v.error, message: v.message + (left > 0 ? " (" + left + " tries left)" : " No tries left.") });
+    }
+    await run("UPDATE device_requests SET second_ok=1 WHERE id=$1", [row.id]);
+    const out = await decideCore(row.user_id, row.id, true);
+    res.status(out.code).json(out.body);
+  } catch (e) { console.error("[DEVICE] second-step:", e.message); res.status(500).json({ success: false, error: "FAILED" }); }
+});
+
+router.post("/auth/device-approval/resend", async (req, res) => {
+  try {
+    await ensureTables();
+    const p = await pendingFor(req.body && req.body.requestId, req.body && req.body.pollToken);
+    if (p.error) return res.status(p.code).json({ success: false, error: p.error });
+    const row = p.row, now = Date.now();
+    if (Number(row.resends) >= 5) return res.status(429).json({ success: false, error: "TOO_MANY", message: "You already sent this several times." });
+    if (now - Number(row.last_sent || row.created_at) < 20000) return res.status(429).json({ success: false, error: "WAIT", message: "Please wait a few seconds." });
+    await run("UPDATE device_requests SET resends=COALESCE(resends,0)+1, last_sent=$2, expires_at=$3 WHERE id=$1", [row.id, now, now + REQUEST_TTL_MS]);
+    await notify({
+      userId: row.user_id, type: "SYSTEM_DEVICE_LOGIN", title: SYSTEM_TITLE,
+      body: "Someone is trying to log in to your account from " + row.label + " near " + (row.location || "an unknown place") + ". Open the Notification Hub to answer. This request expires in 10 minutes.",
+      targetType: "device_request", targetId: row.id,
+      data: { requestId: row.id, device: row.label, location: row.location, ip: row.ip }
+    });
+    res.json({ success: true, expiresIn: Math.floor(REQUEST_TTL_MS / 1000) });
+  } catch (e) { res.status(500).json({ success: false, error: "FAILED" }); }
 });
 
 /* ------------------------------------------------------------------
