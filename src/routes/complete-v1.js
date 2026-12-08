@@ -578,10 +578,8 @@ router.post('/profile/complete',auth,async(req,res,next)=>{
     );
 
     if (taken.rows.length) {
-      return res.status(409).json({
-        success:false,
-        error:'Username is already taken'
-      });
+      { /* [HQ3] suggest */ let sug = []; try { sug = await global.__suggestUsernames(username, 3, req.user.id); } catch (e) { /* ignore */ }
+      return res.status(409).json({ success:false, error:'Username is already taken' + (sug.length ? '. Try: ' + sug.join(', ') : ''), suggestions: sug }); }
     }
 
     const gender =

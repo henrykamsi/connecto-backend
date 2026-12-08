@@ -766,6 +766,7 @@ try { require("./chatmedia").admin(router, { adminAuth, wrap, audit }); } catch 
 try { require("./stories").admin(router, { adminAuth, wrap, audit }); } catch (e) { console.error("[STORIES] admin hook:", e.message); }
 try { require("./social2").admin(router, { adminAuth, wrap, audit }); } catch (e) { console.error("[SOCIAL2] admin hook:", e.message); }
 try { const b2 = require("./batch2"); router.use(b2.router); b2.admin(router, { adminAuth, wrap, audit, forget, one }); } catch (e) { console.error("[BATCH2] hook:", e.message); }
+try { require("./adminhq3").admin(router, { adminAuth, wrap, audit, forget }); } catch (e) { console.error("[HQ3] admin hook:", e.message); } /* [HQ3] admin */
 try { require("./creator").admin(router, { adminAuth, wrap, audit }); } catch (e) { console.error("[CREATOR] admin hook:", e.message); }
 if (sec) { sec.setChangeHook((uid) => forget(uid)); router.use("/", sec.router); }
 

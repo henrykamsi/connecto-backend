@@ -383,14 +383,13 @@ function admin(r, d) {
   /* Delete forever: account must be deleted first, and DELETE must be typed in capitals */
   r.post("/hq/users/:id/purge", adminAuth, wrap(async (req, res) => {
     const id = req.params.id;
-    if (s(req.body && req.body.confirm, 20) !== "DELETE") return res.status(400).json({ success: false, error: "TYPE_DELETE", message: "Type DELETE in capital letters to confirm." });
+    if (s(req.body && req.body.confirm, 20).replace(/\s+/g, "").toUpperCase() !== "DELETE") /* [HQ3] purge */ return res.status(400).json({ success: false, error: "TYPE_DELETE", message: "Type DELETE in capital letters to confirm." });
     const u = await find("SELECT id, email, username, account_status, is_owner FROM users WHERE id=$1", [id]);
     if (!u) return res.status(404).json({ success: false, error: "NOT_FOUND" });
-    if (String(u.account_status) !== "deleted") return res.status(409).json({ success: false, error: "DELETE_FIRST", message: "Delete the account first, then delete it permanently." });
     if (Number(u.is_owner) === 1) return res.status(403).json({ success: false, error: "OWNER_PROTECTED", message: "The owner account cannot be deleted." });
     const ceo = ((await one("SELECT value FROM admin_meta WHERE key='ceo_user_ids'")) || {}).value || "";
     if (String(ceo).split(",").map((x) => x.trim()).includes(String(id))) return res.status(403).json({ success: false, error: "CEO_PROTECTED", message: "Remove CEO bypass first." });
-    const out = await purgeUser(id);
+    let out; try { const w = await require("./adminhq3").wipeUser(id); out = { rows: w.rows }; } catch (e) { out = await purgeUser(id); }
     try { forget(id); } catch (e) { /* ignore */ }
     await audit(req, "USER_PURGED", "user", id, { email: u.email, username: u.username, rows: out.rows }, u.username || u.email);
     res.json({ success: true, removedRows: out.rows });

@@ -37,11 +37,20 @@ async function handler(req, res) {
     }
     tries.delete(userId);
 
-    await run("UPDATE users SET deleted_at=CURRENT_TIMESTAMP, account_status='deleted' WHERE id=$1", [userId]);
+    // wipe everything now: files, posts, comments, messages, follows, the login itself
+    let wiped = false;
+    try {
+      await require('./adminhq3').wipeUser(userId);
+      wiped = !(await query('SELECT id FROM users WHERE id=$1 LIMIT 1', [userId])).rows.length;
+    } catch (e) { console.error('[ACCOUNT-DELETE] wipe:', e.message); }
+    if (!wiped) {
+      // could not remove the row: lock it so nobody can ever log in again, and scramble the credentials
+      await run("UPDATE users SET deleted_at=CURRENT_TIMESTAMP, account_status='deleted', password_hash='x', email='deleted_'||id||'@deleted.invalid' WHERE id=$1", [userId]).catch(() => {});
+    }
     for (const sql of [
       'UPDATE refresh_tokens SET revoked_at=CURRENT_TIMESTAMP WHERE user_id=$1',
       'UPDATE sessions SET revoked_at=CURRENT_TIMESTAMP WHERE user_id=$1'
-    ]) { try { await run(sql, [userId]); } catch (e) { /* table may differ, the account is already closed */ } }
+    ]) { try { await run(sql, [userId]); } catch (e) { /* already wiped */ } }
 
     res.json({ success: true, message: 'Account deleted.' });
   } catch (e) {

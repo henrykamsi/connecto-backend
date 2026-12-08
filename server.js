@@ -341,6 +341,8 @@ global.__sendBrevoEmail = (typeof sendBrevoEmail === "function") ? sendBrevoEmai
 app.use("/api/v1", __devtrust.gate);
 app.use("/api/v1", __devtrust.router);
 app.use("/api/v1", require("./src/routes/phase2").router);
+/* [HQ3] */
+try { app.use("/api/v1", require("./src/routes/adminhq3").router); } catch (e) { console.error("[HQ3] mount failed:", e.message); }
 /* [ACCOUNT-DELETE] delete account with password */
 try { app.use("/api/v1", require("./src/routes/accountdelete").router); } catch (e) { console.error("[ACCOUNT-DELETE] mount failed:", e.message); }
 /* [SIGNUP-VERIFY] email code before any account exists */
