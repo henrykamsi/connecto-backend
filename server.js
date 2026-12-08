@@ -341,6 +341,8 @@ global.__sendBrevoEmail = (typeof sendBrevoEmail === "function") ? sendBrevoEmai
 app.use("/api/v1", __devtrust.gate);
 app.use("/api/v1", __devtrust.router);
 app.use("/api/v1", require("./src/routes/phase2").router);
+/* [SIGNUP-VERIFY] email code before any account exists */
+try { app.use("/api/v1", require("./src/routes/signupverify").router); } catch (e) { console.error("[SIGNUP-VERIFY] mount failed:", e.message); }
 /* [STORIES-ROUTES] */
 try { app.use("/api/v1", require("./src/routes/stories").router); } catch (e) { console.error("[STORIES-ROUTES] mount failed:", e.message); }
 /* [SOCIAL2] */

@@ -243,6 +243,8 @@ router.get('/providers/status',async(req,res)=>{
 /* REGISTRATION */
 
 router.post('/auth/register',async(req,res,next)=>{
+  /* [SIGNUP-LOCK] no verified email, no account */
+  if (!req.__signupVerified) return res.status(403).json({ success: false, error: 'EMAIL_VERIFICATION_REQUIRED', message: 'Please update the app to create an account.' });
   try {
     const schema = z.object({
       name:z.string().min(1).max(80),
