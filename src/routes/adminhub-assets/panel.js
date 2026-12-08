@@ -73,7 +73,7 @@
   var TABS = [
     ['#', 'Command center'], ['overview', 'Overview'], ['health', 'System check'],
     ['#', 'Creator program'], ['cr_overview', 'Creator overview'], ['cr_apps', 'Applications'], ['cr_tasks', 'Tasks'], ['cr_people', 'Task performance'], ['cr_board', 'Leaderboard'], ['cr_misses', 'Skipped challenges'], ['cr_content', 'Challenge screen text'], ['cr_countries', 'Eligible countries'], ['cr_settings', 'Rules & BX'],
-    ['#', 'People & content'], ['users', 'Users'], ['appeals', 'Appeal requests'], ['contact', 'Contact messages'], ['chatmedia', 'Chat media'], ['posts', 'Posts'], ['comments', 'Comments'], ['reports', 'Reports'], ['suspicious', 'Suspicious'],
+    ['#', 'People & content'], ['users', 'Users'], ['appeals', 'Appeal requests'], ['contact', 'Contact messages'], ['chatmedia', 'Chat media'], ['stories', 'Stories'], ['social', 'Social'], ['posts', 'Posts'], ['comments', 'Comments'], ['reports', 'Reports'], ['suspicious', 'Suspicious'],
     ['#', 'Communicate'], ['messages', 'Messages'],
     ['#', 'Control'], ['switches', 'Switches & versions'], ['safety', 'Safety'], ['geo', 'Locations'], ['live', 'Live'],
     ['#', 'Admin'], ['credentials', 'Credentials'], ['orgs', 'Organizations'], ['audit', 'Audit']
@@ -81,7 +81,7 @@
   var TITLES = { overview: ['Overview', 'Users, growth, content and traffic at a glance'], health: ['System check', 'Live test that blocks, switches and logout are enforced'],
     cr_overview: ['Creator overview', 'How the creator program is doing'], cr_apps: ['Creator applications', 'Who applied, what they meet, what they still need'], cr_tasks: ['Creator tasks', 'Daily and weekly challenges - create, edit and drop them'],
     cr_people: ['Task performance', 'Who completes their tasks and who does not'], cr_board: ['Leaderboard', 'BX ranking of creators'], cr_content: ['Challenge screen text', 'Header, title, description, read-more and buttons that creators see'], cr_misses: ['Skipped challenges', 'Approve (excuse) or decline missed tasks'], cr_countries: ['Eligible countries', 'Where people can apply to become a creator'], cr_settings: ['Rules & BX', 'Targets, thresholds and rewards'],
-    appeals: ['Appeal requests', 'People who are blocked or suspended asking to be let back in'], contact: ['Contact messages', 'Messages people sent from inside the app'], chatmedia: ['Chat media', 'Voice notes, photos and videos sent inside chats'],
+    appeals: ['Appeal requests', 'People who are blocked or suspended asking to be let back in'], contact: ['Contact messages', 'Messages people sent from inside the app'], chatmedia: ['Chat media', 'Voice notes, photos and videos sent inside chats'], stories: ['Stories', 'Live 24-hour stories - remove anything that breaks the rules'], social: ['Social', 'Friends, follows, views and who is online'],
     users: ['Users', 'Find and manage any account'], posts: ['Posts', 'Review, boost or limit posts'], comments: ['Comments', 'Search and remove comments'], reports: ['Reports', 'What people reported'], suspicious: ['Suspicious activity', 'Accounts that look hacked or abusive'],
     messages: ['Messages', 'Broadcast to everyone or a group'], switches: ['Switches & versions', 'Turn parts of the app on or off, banner, maintenance and forced updates'], safety: ['Safety', 'Blocked words and filters'], geo: ['Locations', 'Where users are'], live: ['Live activity', 'What is happening right now'],
     credentials: ['Credentials', 'Service keys'], orgs: ['Organizations', 'Brand and group accounts'], audit: ['Audit log', 'Everything admins did'] };
@@ -95,7 +95,7 @@
     var t = S.tab;
     document.querySelectorAll('.nav button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-tab') === t); });
     view('<div class="mut">Loading...</div>');
-    var V = { overview: vOverview, users: vUsers, appeals: vAppeals, contact: vContact, chatmedia: vChatMedia, posts: vPosts, reports: vReports, messages: vMessages, safety: vSafety, orgs: vOrgs, switches: vSwitches, audit: vAudit, health: vHealth, suspicious: vSuspicious, comments: vComments, geo: vGeo, credentials: vCreds, live: vLive,
+    var V = { overview: vOverview, users: vUsers, appeals: vAppeals, contact: vContact, chatmedia: vChatMedia, stories: vStories, social: vSocial, posts: vPosts, reports: vReports, messages: vMessages, safety: vSafety, orgs: vOrgs, switches: vSwitches, audit: vAudit, health: vHealth, suspicious: vSuspicious, comments: vComments, geo: vGeo, credentials: vCreds, live: vLive,
       cr_overview: vCrOverview, cr_apps: vCrApps, cr_tasks: vCrTasks, cr_people: vCrPeople, cr_board: vCrBoard, cr_misses: vCrMisses, cr_content: vCrContent, cr_countries: vCrCountries, cr_settings: vCrSettings };
     (V[t] || vOverview)();
   }
@@ -349,6 +349,30 @@
         '<div class="lab">Send to</div><select id="ba"><option value="all">Everyone</option><option value="online">People online now</option><option value="verified">Verified accounts</option><option value="no2fa">Accounts without 2FA</option><option value="country">One country...</option></select>' +
         '<input id="bc" placeholder="Country name (only if you chose One country)" style="display:none"><div class="acts"><button class="btn p" data-act="broadcast">Send</button></div></div>';
       h += '<h2>History</h2>' + (j.items.length ? j.items.map(function (m) { return '<div class="row"><div class="name">' + esc(m.title) + '</div><div>' + esc(m.body) + '</div><div class="sub">' + esc(m.audience) + ' · ' + n(m.targeted) + ' people · delivered ' + n(m.delivered) + ' · ' + when(m.created_at) + '</div></div>'; }).join('') : '<div class="row mut">Nothing sent yet.</div>');
+      view(h);
+    }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
+  }
+
+  /* ---------------- social ---------------- */
+  function vSocial() {
+    hq('/social').then(function (j) {
+      var st = j.stats;
+      var h = '<div class="row"><div class="name">Right now</div><div class="sub">' + st.online_now + ' people online · ' + st.views_today + ' views counted in the last 24 hours · ' + st.views_total + ' views counted in total</div></div>' +
+        '<div class="row"><div class="name">Connections</div><div class="sub">' + st.follows + ' follows · ' + st.friendships + ' friendships · ' + st.pending + ' friend requests waiting</div><div class="sub">Last 7 days: ' + st.requests7 + ' requests sent, ' + st.accepted7 + ' accepted</div></div>';
+      h += '<h2>Most followed</h2>' + (j.top || []).map(function (u) { return '<div class="row"><div class="name">@' + esc(u.username || '') + '</div><div class="sub">' + u.followers + ' followers</div></div>'; }).join('');
+      h += '<h2>Latest friend requests</h2>' + ((j.recent || []).length ? j.recent.map(function (r) { return '<div class="row"><div class="name">@' + esc(r.from_user || '') + ' → @' + esc(r.to_user || '') + ' <span class="tag ' + (r.status === 'accepted' ? 'g' : (r.status === 'pending' ? 'y' : '')) + '">' + esc(r.status) + '</span></div><div class="sub">' + when(r.created_at) + '</div></div>'; }).join('') : '<div class="row mut">None yet.</div>');
+      view(h);
+    }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
+  }
+
+  /* ---------------- stories ---------------- */
+  function vStories() {
+    hq('/stories').then(function (j) {
+      var h = '<div class="row"><div class="name">Live now</div><div class="sub">' + j.live_now + ' stories from ' + j.posters_now + ' people · ' + j.views_total + ' views in total. Stories vanish by themselves after 24 hours.</div></div>';
+      h += (j.stories || []).length ? j.stories.map(function (s) {
+        return '<div class="row"><div class="name">@' + esc(s.username || '') + ' <span class="tag">' + esc(s.media_type || 'image') + '</span></div><div class="sub">' + esc(s.caption || '(no title)') + ' · ' + s.views + ' views · ' + s.likes + ' reactions · ' + s.comments + ' comments · posted ' + when(s.created_at) + '</div>' +
+          '<div class="acts"><button class="btn d s" data-act="st-del" data-id="' + esc(s.id) + '">Remove story</button></div></div>';
+      }).join('') : '<div class="row mut">No live stories.</div>';
       view(h);
     }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
   }
@@ -752,6 +776,7 @@
     if (act === 'tab') { S.tab = el.getAttribute('data-tab'); return render(); }
     if (act === 'refresh') return render();
     if (act === 'cm-wipe') { var nm = { voice: 'voice notes', image: 'chat photos', video: 'chat videos' }[id]; return confirmBox('Delete all ' + nm + '?', 'Every ' + nm + ' file is removed from storage for everybody. In chats people will see ' + (id === 'voice' ? '"Voice record cleared"' : 'that the file was removed') + '. This cannot be undone.', 'Delete all', function () { hq('/chat-media/wipe', 'POST', { kind: id }).then(function (r) { toast('Cleared ' + r.cleared + ' file(s)'); render(); }).catch(fail); }, true); }
+    if (act === 'st-del') { return confirmBox('Remove this story?', 'It disappears for everyone right now.', 'Remove', function () { hq('/stories/' + id, 'DELETE').then(function () { toast('Removed'); render(); }).catch(fail); }, true); }
     if (act === 'cm-toggle') { return hq('/chat-media').then(function (j) { return hq('/chat-media/config', 'POST', { enabled: j.config.enabled ? 0 : 1 }); }).then(function () { toast('Saved'); render(); }).catch(fail); }
     if (act === 'cm-config') { return hq('/chat-media').then(function (j) { var c = j.config; return form('Auto-delete chat files', 'Files older than this many days are deleted automatically. Use 0 to keep them.', [{ name: 'image_days', label: 'Photos (days)', value: String(c.image_days) }, { name: 'video_days', label: 'Videos (days)', value: String(c.video_days) }, { name: 'voice_days', label: 'Voice notes (days)', value: String(c.voice_days) }], 'Save', function (v) { hq('/chat-media/config', 'POST', { image_days: v.image_days, video_days: v.video_days, voice_days: v.voice_days }).then(function () { toast('Saved'); render(); }).catch(fail); }); }).catch(fail); }
     if (act === 'apfilter') { S.apStatus = el.getAttribute('data-f'); return render(); }

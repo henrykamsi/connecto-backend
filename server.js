@@ -341,6 +341,10 @@ global.__sendBrevoEmail = (typeof sendBrevoEmail === "function") ? sendBrevoEmai
 app.use("/api/v1", __devtrust.gate);
 app.use("/api/v1", __devtrust.router);
 app.use("/api/v1", require("./src/routes/phase2").router);
+/* [STORIES-ROUTES] */
+try { app.use("/api/v1", require("./src/routes/stories").router); } catch (e) { console.error("[STORIES-ROUTES] mount failed:", e.message); }
+/* [SOCIAL2] */
+try { app.use("/api/v1", require("./src/routes/social2").router); } catch (e) { console.error("[SOCIAL2] mount failed:", e.message); }
 /* [FEEDALGO] */
 app.use("/api/v1", require("./src/routes/feedalgo").router);
 /* [INSIGHTS-ROUTES] */
