@@ -8,6 +8,10 @@ const crypto = require('crypto');
 const { query, run } = require('../db');
 
 const router = express.Router();
+const table = {};
+{ const g = router.get.bind(router), po = router.post.bind(router);
+  router.get = (p, ...h) => { table['get ' + p] = h; return g(p, ...h); };
+  router.post = (p, ...h) => { table['post ' + p] = h; return po(p, ...h); }; }
 const s = (v, n) => (v == null ? '' : String(v).trim().slice(0, n || 300));
 const H = (x) => crypto.createHash('sha256').update(String(x)).digest('hex');
 async function rows(sql, p) { try { return (await query(sql, p || [])).rows || []; } catch (e) { return []; } }
@@ -111,7 +115,7 @@ router.get('/agent/trending', agentAuth, wrap(async (req, res) => {
 
 router.get('/agent/user', agentAuth, wrap(async (req, res) => {
   const name = s(req.query.username, 40).replace(/^@/, '');
-  const u = await one("SELECT id, username, first_name, surname, bio, is_verified, verified_label, country, created_at, account_status FROM users WHERE lower(username)=lower($1)", [name]);
+  const u = await one("SELECT id, username, first_name, surname, bio, is_verified, verified_label, created_at, account_status FROM users WHERE lower(username)=lower($1)", [name]);
   if (!u || String(u.account_status) === 'deleted') return res.status(404).json({ success: false, error: 'NOT_FOUND', message: 'No user with that username.' });
   const c = async (sql) => num((await one(sql, [u.id]) || {}).c);
   res.json({ success: true, user: { username: u.username, name: ((u.first_name || '') + ' ' + (u.surname || '')).trim(), bio: snip(u.bio, 200), verified: !!num(u.is_verified), verified_label: num(u.is_verified) ? (u.verified_label || 'Verified Account') : null, joined: u.created_at,
@@ -240,6 +244,28 @@ router.post('/agent/my/delete-post', agentAuth, wrap(async (req, res) => {
   await run('INSERT INTO agent_pending (token_hash,user_id,post_id,expires_at) VALUES ($1,$2,$3,$4)', [H(t), uid, p.id, new Date(Date.now() + 5 * 60e3).toISOString()]);
   res.json({ success: true, needs_confirmation: true, confirm_token: t, post: { post_id: p.id, text: snip(p.text, 120), posted: p.created_at }, message: 'Show this post to the person and ask: "Delete this post? Yes or no." Only if they say yes, call this again with confirm_token and confirm:"yes".' });
 }));
+
+
+/* ===== ONE door for the AI: /agent/do  { action: "...", ...details } ===== */
+const ACTIONS = {
+  guide: ['get', '/agent/guide'], knowledge: ['get', '/agent/knowledge'], trending: ['get', '/agent/trending'],
+  user: ['get', '/agent/user'], post: ['get', '/agent/post'],
+  verify_start: ['post', '/agent/verify/start'], verify_confirm: ['post', '/agent/verify/confirm'],
+  my_account: ['get', '/agent/my/account'], my_posts: ['get', '/agent/my/posts'], my_performance: ['get', '/agent/my/performance'],
+  delete_post: ['post', '/agent/my/delete-post']
+};
+const doIt = [agentAuth, wrap(async (req, res) => {
+  const a = Object.assign({}, req.query || {}, (req.body && typeof req.body === 'object') ? req.body : {});
+  const name = String(a.action || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  const t = ACTIONS[name];
+  if (!t) return res.status(400).json({ success: false, error: 'UNKNOWN_ACTION', message: 'Use one of: ' + Object.keys(ACTIONS).join(', ') });
+  delete a.action;
+  req.query = a; req.body = a;
+  const chain = (table[t[0] + ' ' + t[1]] || []).slice(1);
+  for (const f of chain) { await f(req, res); }
+})];
+router.get('/agent/do', ...doIt);
+router.post('/agent/do', ...doIt);
 
 /* ===================== admin side ===================== */
 function admin(r, d) {
