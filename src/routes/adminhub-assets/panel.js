@@ -73,7 +73,7 @@
   var TABS = [
     ['#', 'Command center'], ['overview', 'Overview'], ['health', 'System check'],
     ['#', 'Creator program'], ['cr_overview', 'Creator overview'], ['cr_apps', 'Applications'], ['cr_tasks', 'Tasks'], ['cr_people', 'Task performance'], ['cr_board', 'Leaderboard'], ['cr_misses', 'Skipped challenges'], ['cr_content', 'Challenge screen text'], ['cr_countries', 'Eligible countries'], ['cr_settings', 'Rules & BX'],
-    ['#', 'People & content'], ['users', 'Users'], ['appeals', 'Appeal requests'], ['contact', 'Contact messages'], ['chatmedia', 'Chat media'], ['stories', 'Stories'], ['social', 'Social'], ['agent', 'AI Agent'], ['aikeys', 'AI Keys'], ['usernames', 'Usernames'], ['deleted', 'Deleted accounts'], ['signups', 'Sign-up codes'], ['posts', 'Posts'], ['comments', 'Comments'], ['reports', 'Reports'], ['suspicious', 'Suspicious'],
+    ['#', 'People & content'], ['users', 'Users'], ['appeals', 'Appeal requests'], ['contact', 'Contact messages'], ['chatmedia', 'Chat media'], ['stories', 'Stories'], ['social', 'Social'], ['agent', 'AI Agent'], ['aikeys', 'AI Keys'], ['aictl', 'AI Control'], ['usernames', 'Usernames'], ['deleted', 'Deleted accounts'], ['signups', 'Sign-up codes'], ['posts', 'Posts'], ['comments', 'Comments'], ['reports', 'Reports'], ['suspicious', 'Suspicious'],
     ['#', 'Communicate'], ['messages', 'Messages'],
     ['#', 'Control'], ['switches', 'Switches & versions'], ['safety', 'Safety'], ['geo', 'Locations'], ['live', 'Live'],
     ['#', 'Admin'], ['credentials', 'Credentials'], ['orgs', 'Organizations'], ['audit', 'Audit']
@@ -81,7 +81,7 @@
   var TITLES = { overview: ['Overview', 'Users, growth, content and traffic at a glance'], health: ['System check', 'Live test that blocks, switches and logout are enforced'],
     cr_overview: ['Creator overview', 'How the creator program is doing'], cr_apps: ['Creator applications', 'Who applied, what they meet, what they still need'], cr_tasks: ['Creator tasks', 'Daily and weekly challenges - create, edit and drop them'],
     cr_people: ['Task performance', 'Who completes their tasks and who does not'], cr_board: ['Leaderboard', 'BX ranking of creators'], cr_content: ['Challenge screen text', 'Header, title, description, read-more and buttons that creators see'], cr_misses: ['Skipped challenges', 'Approve (excuse) or decline missed tasks'], cr_countries: ['Eligible countries', 'Where people can apply to become a creator'], cr_settings: ['Rules & BX', 'Targets, thresholds and rewards'],
-    appeals: ['Appeal requests', 'People who are blocked or suspended asking to be let back in'], contact: ['Contact messages', 'Messages people sent from inside the app'], chatmedia: ['Chat media', 'Voice notes, photos and videos sent inside chats'], stories: ['Stories', 'Live 24-hour stories - remove anything that breaks the rules'], social: ['Social', 'Friends, follows, views and who is online'], aikeys: ['AI Keys', 'Add Gemini keys, test them, and let the app switch between them when one runs out'], agent: ['AI Agent', 'The knowledge your AI assistant uses, and its connection key'], usernames: ['Usernames', 'Every username is unique - find and fix clashes'], deleted: ['Deleted accounts', 'Accounts that closed themselves or were deleted - wipe them for good'], signups: ['Sign-up codes', 'Email codes people are using to create accounts'],
+    appeals: ['Appeal requests', 'People who are blocked or suspended asking to be let back in'], contact: ['Contact messages', 'Messages people sent from inside the app'], chatmedia: ['Chat media', 'Voice notes, photos and videos sent inside chats'], stories: ['Stories', 'Live 24-hour stories - remove anything that breaks the rules'], social: ['Social', 'Friends, follows, views and who is online'], aictl: ['AI Control', 'Switch the assistant and each feature on or off, set tokens and how often it appears'], aikeys: ['AI Keys', 'Add Gemini keys, test them, and let the app switch between them when one runs out'], agent: ['AI Agent', 'The knowledge your AI assistant uses, and its connection key'], usernames: ['Usernames', 'Every username is unique - find and fix clashes'], deleted: ['Deleted accounts', 'Accounts that closed themselves or were deleted - wipe them for good'], signups: ['Sign-up codes', 'Email codes people are using to create accounts'],
     users: ['Users', 'Find and manage any account'], posts: ['Posts', 'Review, boost or limit posts'], comments: ['Comments', 'Search and remove comments'], reports: ['Reports', 'What people reported'], suspicious: ['Suspicious activity', 'Accounts that look hacked or abusive'],
     messages: ['Messages', 'Broadcast to everyone or a group'], switches: ['Switches & versions', 'Turn parts of the app on or off, banner, maintenance and forced updates'], safety: ['Safety', 'Blocked words and filters'], geo: ['Locations', 'Where users are'], live: ['Live activity', 'What is happening right now'],
     credentials: ['Credentials', 'Service keys'], orgs: ['Organizations', 'Brand and group accounts'], audit: ['Audit log', 'Everything admins did'] };
@@ -95,7 +95,7 @@
     var t = S.tab;
     document.querySelectorAll('.nav button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-tab') === t); });
     view('<div class="mut">Loading...</div>');
-    var V = { overview: vOverview, users: vUsers, appeals: vAppeals, contact: vContact, chatmedia: vChatMedia, stories: vStories, social: vSocial, agent: vAgent, aikeys: vAiKeys, usernames: vUsernames, deleted: vDeleted, signups: vSignups, posts: vPosts, reports: vReports, messages: vMessages, safety: vSafety, orgs: vOrgs, switches: vSwitches, audit: vAudit, health: vHealth, suspicious: vSuspicious, comments: vComments, geo: vGeo, credentials: vCreds, live: vLive,
+    var V = { overview: vOverview, users: vUsers, appeals: vAppeals, contact: vContact, chatmedia: vChatMedia, stories: vStories, social: vSocial, agent: vAgent, aikeys: vAiKeys, aictl: vAiCtl, usernames: vUsernames, deleted: vDeleted, signups: vSignups, posts: vPosts, reports: vReports, messages: vMessages, safety: vSafety, orgs: vOrgs, switches: vSwitches, audit: vAudit, health: vHealth, suspicious: vSuspicious, comments: vComments, geo: vGeo, credentials: vCreds, live: vLive,
       cr_overview: vCrOverview, cr_apps: vCrApps, cr_tasks: vCrTasks, cr_people: vCrPeople, cr_board: vCrBoard, cr_misses: vCrMisses, cr_content: vCrContent, cr_countries: vCrCountries, cr_settings: vCrSettings };
     (V[t] || vOverview)();
   }
@@ -463,6 +463,32 @@
     if (!what) what = n.replace(/[_-]+/g, ' ') || 'Used the app';
     return what.charAt(0).toUpperCase() + what.slice(1);
   }
+  /* ---------------- AI control ---------------- */
+  window.__aiC = {};
+  function sw(on, act, k) {
+    return '<button data-act="' + act + '" data-k="' + k + '" style="border:0;cursor:pointer;width:52px;height:30px;border-radius:15px;position:relative;background:' + (on ? '#22a559' : '#7b8494') + ';flex:none" aria-label="switch"><span style="position:absolute;top:3px;' + (on ? 'right:3px' : 'left:3px') + ';width:24px;height:24px;border-radius:50%;background:#fff"></span></button>';
+  }
+  function swRow(c, k, title, sub) {
+    return '<div class="row"><div class="rowtop" style="align-items:center;gap:12px"><div style="flex:1"><div class="name">' + esc(title) + ' <span class="tag ' + (c[k] ? 'g' : '') + '">' + (c[k] ? 'ON' : 'OFF') + '</span></div><div class="sub">' + esc(sub) + '</div></div>' + sw(!!c[k], 'aic-tog', k) + '</div></div>';
+  }
+  function vAiCtl() {
+    hq('/ai').then(function (j) {
+      var c = j.config, st = j.stats; window.__aiC = c;
+      var h = '<div class="row"><div class="name">' + esc(c.name) + ' is ' + (c.enabled ? '<span class="tag g">online</span>' : '<span class="tag y">offline</span>') + '</div><div class="sub">' + n(st.chatsToday) + ' chats today · ' + n(st.chatsTotal) + ' in total · ' + n(st.scansToday) + ' profile scans today · ' + n(st.tokensUsed) + ' tokens used · ' + st.keysActive + ' of ' + st.keysTotal + ' AI keys working · ' + st.notes + ' knowledge notes</div>' +
+        '<div class="acts"><button class="btn s" data-act="tab" data-tab="aikeys">AI keys</button><button class="btn s" data-act="tab" data-tab="agent">Knowledge notes</button></div></div>';
+      h += '<h2>Switches</h2>' + swRow(c, 'enabled', 'AI assistant (everything)', 'Off: every AI feature shows the faded logo and "' + c.offline_note + '".') +
+        swRow(c, 'chat_enabled', 'Chat with ' + c.name, 'The chat screen in Settings.') +
+        swRow(c, 'search_enabled', 'AI card in search', 'The answer box that appears above search results now and then.') +
+        swRow(c, 'scan_enabled', 'Profile scanner', 'Settings > Account > Scan my profile.') +
+        swRow(c, 'summary_enabled', 'AI summaries', 'Summarize this user and summarize this post buttons.') +
+        swRow(c, 'show_standing', 'Show account standing in user summaries', 'Says if a user is in good standing. Never shows the details of violations.');
+      h += '<h2>How it behaves</h2><div class="row"><div class="sub">Name: <b>' + esc(c.name) + '</b> · Free tokens per user: <b>' + n(c.default_tokens) + '</b> · Daily refill: <b>' + (c.refill_daily ? 'on' : 'off') + '</b><br>Search card: <b>' + esc(c.search_mode) + '</b> · first search shows it: <b>' + (c.search_first ? 'yes' : 'no') + '</b> · then skips <b>' + c.search_skip_min + ' to ' + c.search_skip_max + '</b> searches<br>Profile scan: <b>' + c.scan_limit + '</b> every <b>' + c.scan_window_days + '</b> days</div>' +
+        '<div class="acts"><button class="btn p s" data-act="aic-edit">Change these</button>' + sw(!!c.refill_daily, 'aic-tog', 'refill_daily') + '<span class="sub" style="align-self:center">daily token refill</span></div></div>';
+      h += '<h2>Tokens</h2><div class="row"><div class="sub">Each question costs 1 token or more: short questions cost 1, long or complicated ones cost up to 8. When a user reaches 0 they see the faded logo and "unavailable".</div><div class="acts"><button class="btn p s" data-act="aic-give">Give tokens to one user</button><button class="btn s" data-act="aic-giveall">Give tokens to everyone</button></div></div>';
+      view(h);
+    }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
+  }
+
   /* ---------------- chat media ---------------- */
   function vChatMedia() {
     hq('/chat-media').then(function (j) {
@@ -875,6 +901,16 @@
     if (act === 'refresh') return render();
     if (act === 'cm-wipe') { var nm = { voice: 'voice notes', image: 'chat photos', video: 'chat videos' }[id]; return confirmBox('Delete all ' + nm + '?', 'Every ' + nm + ' file is removed from storage for everybody. In chats people will see ' + (id === 'voice' ? '"Voice record cleared"' : 'that the file was removed') + '. This cannot be undone.', 'Delete all', function () { hq('/chat-media/wipe', 'POST', { kind: id }).then(function (r) { toast('Cleared ' + r.cleared + ' file(s)'); render(); }).catch(fail); }, true); }
     if (act === 'st-del') { return confirmBox('Remove this story?', 'It disappears for everyone right now.', 'Remove', function () { hq('/stories/' + id, 'DELETE').then(function () { toast('Removed'); render(); }).catch(fail); }, true); }
+    if (act === 'aic-tog') { var kk = el.getAttribute('data-k'), body = {}; body[kk] = !window.__aiC[kk]; return hq('/ai/settings', 'POST', body).then(function () { render(); }).catch(fail); }
+    if (act === 'aic-edit') { var cc = window.__aiC; return form('AI settings', 'Numbers are whole numbers. Search card: smart = now and then, always, or off.', [
+      { name: 'name', label: 'AI name', value: cc.name }, { name: 'default_tokens', label: 'Free tokens per user', type: 'number', value: cc.default_tokens },
+      { name: 'search_mode', label: 'Search card', type: 'select', options: [['smart', 'Smart: now and then'], ['always', 'Always'], ['off', 'Off']], value: cc.search_mode },
+      { name: 'search_first', label: 'Show on the first search? (1 yes, 0 no)', type: 'number', value: cc.search_first },
+      { name: 'search_skip_min', label: 'Skip at least this many searches', type: 'number', value: cc.search_skip_min }, { name: 'search_skip_max', label: 'Skip at most this many searches', type: 'number', value: cc.search_skip_max },
+      { name: 'scan_limit', label: 'Profile scans allowed', type: 'number', value: cc.scan_limit }, { name: 'scan_window_days', label: '... every this many days', type: 'number', value: cc.scan_window_days },
+      { name: 'offline_note', label: 'Message when unavailable', value: cc.offline_note }], 'Save', function (v) { hq('/ai/settings', 'POST', v).then(function () { toast('Saved'); closeSheet(); render(); }).catch(fail); }); }
+    if (act === 'aic-give') { return form('Give tokens', 'Type the username. Set = new total. Add = add on top.', [{ name: 'user', label: 'Username' }, { name: 'amount', label: 'Tokens', type: 'number', value: 100 }, { name: 'mode', label: 'Mode', type: 'select', options: [['set', 'Set total to this'], ['add', 'Add this many']], value: 'set' }], 'Give', function (v) { hq('/ai/tokens', 'POST', { user: v.user, amount: Number(v.amount), mode: v.mode }).then(function (r) { toast(r.message); closeSheet(); }).catch(fail); }); }
+    if (act === 'aic-giveall') { return form('Tokens for everyone', 'Applies to everyone who has used the AI. New users get the free amount from AI settings.', [{ name: 'amount', label: 'Tokens', type: 'number', value: 100 }, { name: 'mode', label: 'Mode', type: 'select', options: [['set', 'Set everyone to this'], ['add', 'Add this many to everyone']], value: 'set' }], 'Apply', function (v) { hq('/ai/tokens', 'POST', { all: true, amount: Number(v.amount), mode: v.mode }).then(function (r) { toast(r.message); closeSheet(); }).catch(fail); }, true); }
     if (act === 'ai-add') { return form('Add an AI key', 'Paste the key from Google AI Studio. It is tested right away.', [{ name: 'label', label: 'Name (for you)', value: 'Key ' + (Object.keys(window.__aiK).length + 1) }, { name: 'key', label: 'API key', ph: 'AIza...' }], 'Add and test', function (v) { hq('/aikeys', 'POST', { label: v.label, key: v.key }).then(function (r) { aiShow('Key added. Test result', r.test); render(); }).catch(fail); }); }
     if (act === 'ai-test') { return hq('/aikeys/' + id + '/test', 'POST', {}).then(function (r) { aiShow('Test result', r.test); render(); }).catch(fail); }
     if (act === 'ai-testall') { return hq('/aikeys/test-all', 'POST', {}).then(function (r) { aiShow('All keys', r); render(); }).catch(fail); }
