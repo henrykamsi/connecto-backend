@@ -341,6 +341,8 @@ global.__sendBrevoEmail = (typeof sendBrevoEmail === "function") ? sendBrevoEmai
 app.use("/api/v1", __devtrust.gate);
 app.use("/api/v1", __devtrust.router);
 app.use("/api/v1", require("./src/routes/phase2").router);
+/* [AGENT-API] */
+try { app.use("/api/v1", require("./src/routes/agentapi").router); } catch (e) { console.error("[AGENT-API] mount failed:", e.message); }
 /* [HQ3] */
 try { app.use("/api/v1", require("./src/routes/adminhq3").router); } catch (e) { console.error("[HQ3] mount failed:", e.message); }
 /* [ACCOUNT-DELETE] delete account with password */

@@ -73,7 +73,7 @@
   var TABS = [
     ['#', 'Command center'], ['overview', 'Overview'], ['health', 'System check'],
     ['#', 'Creator program'], ['cr_overview', 'Creator overview'], ['cr_apps', 'Applications'], ['cr_tasks', 'Tasks'], ['cr_people', 'Task performance'], ['cr_board', 'Leaderboard'], ['cr_misses', 'Skipped challenges'], ['cr_content', 'Challenge screen text'], ['cr_countries', 'Eligible countries'], ['cr_settings', 'Rules & BX'],
-    ['#', 'People & content'], ['users', 'Users'], ['appeals', 'Appeal requests'], ['contact', 'Contact messages'], ['chatmedia', 'Chat media'], ['stories', 'Stories'], ['social', 'Social'], ['usernames', 'Usernames'], ['deleted', 'Deleted accounts'], ['signups', 'Sign-up codes'], ['posts', 'Posts'], ['comments', 'Comments'], ['reports', 'Reports'], ['suspicious', 'Suspicious'],
+    ['#', 'People & content'], ['users', 'Users'], ['appeals', 'Appeal requests'], ['contact', 'Contact messages'], ['chatmedia', 'Chat media'], ['stories', 'Stories'], ['social', 'Social'], ['agent', 'AI Agent'], ['usernames', 'Usernames'], ['deleted', 'Deleted accounts'], ['signups', 'Sign-up codes'], ['posts', 'Posts'], ['comments', 'Comments'], ['reports', 'Reports'], ['suspicious', 'Suspicious'],
     ['#', 'Communicate'], ['messages', 'Messages'],
     ['#', 'Control'], ['switches', 'Switches & versions'], ['safety', 'Safety'], ['geo', 'Locations'], ['live', 'Live'],
     ['#', 'Admin'], ['credentials', 'Credentials'], ['orgs', 'Organizations'], ['audit', 'Audit']
@@ -81,7 +81,7 @@
   var TITLES = { overview: ['Overview', 'Users, growth, content and traffic at a glance'], health: ['System check', 'Live test that blocks, switches and logout are enforced'],
     cr_overview: ['Creator overview', 'How the creator program is doing'], cr_apps: ['Creator applications', 'Who applied, what they meet, what they still need'], cr_tasks: ['Creator tasks', 'Daily and weekly challenges - create, edit and drop them'],
     cr_people: ['Task performance', 'Who completes their tasks and who does not'], cr_board: ['Leaderboard', 'BX ranking of creators'], cr_content: ['Challenge screen text', 'Header, title, description, read-more and buttons that creators see'], cr_misses: ['Skipped challenges', 'Approve (excuse) or decline missed tasks'], cr_countries: ['Eligible countries', 'Where people can apply to become a creator'], cr_settings: ['Rules & BX', 'Targets, thresholds and rewards'],
-    appeals: ['Appeal requests', 'People who are blocked or suspended asking to be let back in'], contact: ['Contact messages', 'Messages people sent from inside the app'], chatmedia: ['Chat media', 'Voice notes, photos and videos sent inside chats'], stories: ['Stories', 'Live 24-hour stories - remove anything that breaks the rules'], social: ['Social', 'Friends, follows, views and who is online'], usernames: ['Usernames', 'Every username is unique - find and fix clashes'], deleted: ['Deleted accounts', 'Accounts that closed themselves or were deleted - wipe them for good'], signups: ['Sign-up codes', 'Email codes people are using to create accounts'],
+    appeals: ['Appeal requests', 'People who are blocked or suspended asking to be let back in'], contact: ['Contact messages', 'Messages people sent from inside the app'], chatmedia: ['Chat media', 'Voice notes, photos and videos sent inside chats'], stories: ['Stories', 'Live 24-hour stories - remove anything that breaks the rules'], social: ['Social', 'Friends, follows, views and who is online'], agent: ['AI Agent', 'The knowledge your AI assistant uses, and its connection key'], usernames: ['Usernames', 'Every username is unique - find and fix clashes'], deleted: ['Deleted accounts', 'Accounts that closed themselves or were deleted - wipe them for good'], signups: ['Sign-up codes', 'Email codes people are using to create accounts'],
     users: ['Users', 'Find and manage any account'], posts: ['Posts', 'Review, boost or limit posts'], comments: ['Comments', 'Search and remove comments'], reports: ['Reports', 'What people reported'], suspicious: ['Suspicious activity', 'Accounts that look hacked or abusive'],
     messages: ['Messages', 'Broadcast to everyone or a group'], switches: ['Switches & versions', 'Turn parts of the app on or off, banner, maintenance and forced updates'], safety: ['Safety', 'Blocked words and filters'], geo: ['Locations', 'Where users are'], live: ['Live activity', 'What is happening right now'],
     credentials: ['Credentials', 'Service keys'], orgs: ['Organizations', 'Brand and group accounts'], audit: ['Audit log', 'Everything admins did'] };
@@ -95,7 +95,7 @@
     var t = S.tab;
     document.querySelectorAll('.nav button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-tab') === t); });
     view('<div class="mut">Loading...</div>');
-    var V = { overview: vOverview, users: vUsers, appeals: vAppeals, contact: vContact, chatmedia: vChatMedia, stories: vStories, social: vSocial, usernames: vUsernames, deleted: vDeleted, signups: vSignups, posts: vPosts, reports: vReports, messages: vMessages, safety: vSafety, orgs: vOrgs, switches: vSwitches, audit: vAudit, health: vHealth, suspicious: vSuspicious, comments: vComments, geo: vGeo, credentials: vCreds, live: vLive,
+    var V = { overview: vOverview, users: vUsers, appeals: vAppeals, contact: vContact, chatmedia: vChatMedia, stories: vStories, social: vSocial, agent: vAgent, usernames: vUsernames, deleted: vDeleted, signups: vSignups, posts: vPosts, reports: vReports, messages: vMessages, safety: vSafety, orgs: vOrgs, switches: vSwitches, audit: vAudit, health: vHealth, suspicious: vSuspicious, comments: vComments, geo: vGeo, credentials: vCreds, live: vLive,
       cr_overview: vCrOverview, cr_apps: vCrApps, cr_tasks: vCrTasks, cr_people: vCrPeople, cr_board: vCrBoard, cr_misses: vCrMisses, cr_content: vCrContent, cr_countries: vCrCountries, cr_settings: vCrSettings };
     (V[t] || vOverview)();
   }
@@ -406,6 +406,29 @@
       h += (j.items || []).length ? j.items.map(function (x) { return '<div class="row"><div class="name">' + esc(x.email) + ' <span class="tag ' + (x.state === 'waiting' ? 'g' : x.state === 'used' ? '' : 'y') + '">' + x.state + '</span></div><div class="sub">sent ' + when(x.last_sent_at) + ' · ' + (x.tries || 0) + ' wrong tries</div></div>'; }).join('') : '<div class="row mut">No sign-ups in progress.</div>';
       view(h);
     }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
+  }
+
+  /* ---------------- AI agent ---------------- */
+  window.__agK = {};
+  function vAgent() {
+    hq('/agent').then(function (j) {
+      window.__agK = {}; j.knowledge.forEach(function (k) { window.__agK[k.id] = k; });
+      var base = location.origin + '/api/v1/agent';
+      var h = '<div class="row"><div class="name">Connection ' + (j.hasKey ? '<span class="tag g">key made ' + when(j.keyMade) + '</span>' : '<span class="tag y">no key yet</span>') + '</div><div class="sub">Your AI assistant calls <b>' + esc(base) + '</b> and sends the key in a header called <b>x-agent-key</b>. Making a new key stops the old one working.</div><div class="acts"><button class="btn p s" data-act="ag-key">' + (j.hasKey ? 'Make a new key' : 'Make the key') + '</button><button class="btn s" data-act="ag-share">' + (j.shareRestricted ? 'Restricted list: SHARED with AI (tap to hide)' : 'Restricted list: hidden from AI (tap to share)') + '</button></div></div>';
+      h += '<div class="row"><div class="name">Knowledge notes (' + j.knowledge.length + ')</div><div class="sub">Type anything the AI should know: rules, news, how-tos, answers to common questions.</div><div class="acts"><button class="btn p s" data-act="ag-add">Add a note</button></div></div>';
+      h += j.knowledge.map(function (k) { return '<div class="row"><div class="name">' + esc(k.title) + ' <span class="tag">' + esc(k.category) + '</span>' + (k.active ? '' : ' <span class="tag y">off</span>') + '</div><div class="sub">' + esc(String(k.content).slice(0, 160)) + '</div><div class="acts"><button class="btn s" data-act="ag-edit" data-id="' + esc(k.id) + '">Edit</button><button class="btn d s" data-act="ag-del" data-id="' + esc(k.id) + '">Delete</button></div></div>'; }).join('');
+      function names(list, f) { return list.length ? list.map(f).join('') : '<div class="sub">Nobody.</div>'; }
+      h += '<div class="row"><div class="name">Verified users (' + j.verified.length + ') <span class="tag g">fills itself</span></div>' + names(j.verified, function (u) { return '<div class="sub">@' + esc(u.username) + ' - ' + esc(u.verified_label || 'Verified Account') + '</div>'; }) + '</div>';
+      h += '<div class="row"><div class="name">Restricted (' + j.restricted.length + ') <span class="tag g">fills itself</span></div>' + names(j.restricted, function (u) { return '<div class="sub">@' + esc(u.username) + ' - ' + esc(String(u.restrictions || '').replace(/[\[\]"]/g, '')) + '</div>'; }) + '</div>';
+      h += '<div class="row"><div class="name">Suspended (' + j.suspended.length + ') and blocked (' + j.blocked.length + ') <span class="tag g">fills itself</span></div>' + names(j.suspended.concat(j.blocked), function (u) { return '<div class="sub">@' + esc(u.username) + ' - ' + esc(u.reason || '') + '</div>'; }) + '</div>';
+      view(h);
+    }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
+  }
+  function agForm(k) {
+    k = k || {};
+    form(k.id ? 'Edit note' : 'Add a note', 'The AI reads this when people ask.', [{ name: 'category', label: 'Group (about, rules, news, account...)', value: k.category || 'general' }, { name: 'title', label: 'Title', value: k.title || '' }, { name: 'content', type: 'textarea', label: 'What the AI should know', value: k.content || '' }], 'Save', function (v) {
+      hq('/agent/knowledge', 'POST', { id: k.id, category: v.category, title: v.title, content: v.content }).then(function () { toast('Saved'); closeSheet(); render(); }).catch(fail);
+    });
   }
 
   /* ---------------- chat media ---------------- */
@@ -808,6 +831,11 @@
     if (act === 'refresh') return render();
     if (act === 'cm-wipe') { var nm = { voice: 'voice notes', image: 'chat photos', video: 'chat videos' }[id]; return confirmBox('Delete all ' + nm + '?', 'Every ' + nm + ' file is removed from storage for everybody. In chats people will see ' + (id === 'voice' ? '"Voice record cleared"' : 'that the file was removed') + '. This cannot be undone.', 'Delete all', function () { hq('/chat-media/wipe', 'POST', { kind: id }).then(function (r) { toast('Cleared ' + r.cleared + ' file(s)'); render(); }).catch(fail); }, true); }
     if (act === 'st-del') { return confirmBox('Remove this story?', 'It disappears for everyone right now.', 'Remove', function () { hq('/stories/' + id, 'DELETE').then(function () { toast('Removed'); render(); }).catch(fail); }, true); }
+    if (act === 'ag-key') { return confirmBox('Make a new key', 'Any AI already connected with the old key stops working until you paste the new one.', 'Make key', function () { hq('/agent/key', 'POST', {}).then(function (r) { openSheet('<h3>Your AI key</h3><div class="sub">Shown once. Copy it into your AI tool as the header <b>x-agent-key</b>.</div><div class="box" style="margin:10px 0;font-size:15px;font-family:monospace;word-break:break-all;user-select:all">' + esc(r.key) + '</div><div class="acts"><button class="btn" data-act="close">Done</button></div>'); }).catch(fail); }); }
+    if (act === 'ag-share') { return hq('/agent').then(function (j) { return hq('/agent/settings', 'POST', { shareRestricted: !j.shareRestricted }); }).then(function () { toast('Updated'); render(); }).catch(fail); }
+    if (act === 'ag-add') { return agForm(null); }
+    if (act === 'ag-edit') { return agForm(window.__agK[id]); }
+    if (act === 'ag-del') { return confirmBox('Delete note', 'Remove this note?', 'Delete', function () { hq('/agent/knowledge/' + id, 'DELETE').then(function () { toast('Deleted'); closeSheet(); render(); }).catch(fail); }, true); }
     if (act === 'un-fix') { return hq('/usernames/fix', 'POST', {}).then(function (r) { toast('Renamed ' + r.renamed + ' account(s). Usernames are locked.'); render(); }).catch(fail); }
     if (act === 'sc-clear') { return hq('/signup-codes/clear', 'POST', {}).then(function () { toast('Cleared'); render(); }).catch(fail); }
     if (act === 'cm-toggle') { return hq('/chat-media').then(function (j) { return hq('/chat-media/config', 'POST', { enabled: j.config.enabled ? 0 : 1 }); }).then(function () { toast('Saved'); render(); }).catch(fail); }
