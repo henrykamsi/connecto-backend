@@ -131,6 +131,13 @@ router.get('/agent/user', agentAuth, wrap(async (req, res) => {
     followers: await c('SELECT COUNT(*) c FROM follows WHERE following_id=$1'), following: await c('SELECT COUNT(*) c FROM follows WHERE follower_id=$1'), posts: await c('SELECT COUNT(*) c FROM posts WHERE author_id=$1 AND deleted_at IS NULL') } });
 }));
 
+router.get('/agent/search', agentAuth, wrap(async (req, res) => {
+  const q = s(req.query.q || req.query.username, 40).replace(/^@/, '').toLowerCase().replace(/[%_]/g, '');
+  if (!q) return res.json({ success: true, users: [], message: 'Give the start of a username.' });
+  const list = await rows("SELECT username, is_verified FROM users WHERE lower(username) LIKE $1 AND COALESCE(account_status,'active')<>'deleted' ORDER BY username LIMIT 10", [q + '%']);
+  res.json({ success: true, query: q, users: list.map((u) => ({ username: u.username, verified: !!num(u.is_verified) })), message: list.length ? undefined : 'No usernames start with that.' });
+}));
+
 router.get('/agent/post', agentAuth, wrap(async (req, res) => {
   const p = await one(`SELECT p.id, p.text, p.created_at, p.audience, p.warning_label, u.username, ${POST_STATS},
       (SELECT media_type FROM media m WHERE m.post_id=p.id AND m.deleted_at IS NULL LIMIT 1) media_type
@@ -258,7 +265,7 @@ router.post('/agent/my/delete-post', agentAuth, wrap(async (req, res) => {
 /* ===== ONE door for the AI: /agent/do  { action: "...", ...details } ===== */
 const ACTIONS = {
   guide: ['get', '/agent/guide'], knowledge: ['get', '/agent/knowledge'], trending: ['get', '/agent/trending'],
-  user: ['get', '/agent/user'], post: ['get', '/agent/post'],
+  user: ['get', '/agent/user'], search_users: ['get', '/agent/search'], post: ['get', '/agent/post'],
   verify_start: ['post', '/agent/verify/start'], verify_confirm: ['post', '/agent/verify/confirm'],
   my_account: ['get', '/agent/my/account'], my_posts: ['get', '/agent/my/posts'], my_performance: ['get', '/agent/my/performance'],
   delete_post: ['post', '/agent/my/delete-post']
@@ -269,7 +276,7 @@ const doIt = [agentAuth, wrap(async (req, res) => {
   if (!ACTIONS[name]) {
     /* be forgiving: the AI may write a sentence, or leave action empty */
     const hit = Object.keys(ACTIONS).find((k) => name.indexOf(k) !== -1);
-    const words = [['trend', 'trending'], ['popular', 'trending'], ['delete', 'delete_post'], ['remove', 'delete_post'], ['performance', 'my_performance'], ['engagement', 'my_performance'], ['account', 'my_account'], ['verify', 'verify_start'], ['code', 'verify_confirm'], ['knowledge', 'knowledge'], ['info', 'knowledge'], ['profile', 'user'], ['post', 'post']];
+    const words = [['trend', 'trending'], ['popular', 'trending'], ['delete', 'delete_post'], ['remove', 'delete_post'], ['performance', 'my_performance'], ['engagement', 'my_performance'], ['account', 'my_account'], ['verify', 'verify_start'], ['code', 'verify_confirm'], ['knowledge', 'knowledge'], ['info', 'knowledge'], ['search', 'search_users'], ['starts', 'search_users'], ['profile', 'user'], ['post', 'post']];
     const w = words.find((x) => name.indexOf(x[0]) !== -1);
     if (hit) name = hit; else if (w) name = w[1];
     else if (!name) {
@@ -283,11 +290,12 @@ const doIt = [agentAuth, wrap(async (req, res) => {
     }
   }
   const t = ACTIONS[name];
-  if (!t) return res.status(400).json({ success: false, error: 'UNKNOWN_ACTION', message: 'Use one of: ' + Object.keys(ACTIONS).join(', '), received_keys: Object.keys(a), received_action: String(a.action == null ? '' : a.action).slice(0, 60), content_type: String(req.headers['content-type'] || ''), method: req.method });
+  if (!t) return res.json({ success: false, error: 'UNKNOWN_ACTION', message: 'Use one of: ' + Object.keys(ACTIONS).join(', '), received_keys: Object.keys(a), received_action: String(a.action == null ? '' : a.action).slice(0, 60), content_type: String(req.headers['content-type'] || ''), method: req.method });
   delete a.action;
   req.query = a; req.body = a;
   const chain = (table[t[0] + ' ' + t[1]] || []).slice(1);
-  for (const f of chain) { await f(req, res); }
+  const soft = { status() { return soft; }, json: (b) => res.json(b), set: (...x) => res.set(...x) };
+  for (const f of chain) { await f(req, soft); }
 })];
 router.get('/agent/do', ...doIt);
 router.post('/agent/do', ...doIt);
