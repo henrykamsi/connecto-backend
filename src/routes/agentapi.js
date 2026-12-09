@@ -9,6 +9,10 @@ const { query, run } = require('../db');
 
 const router = express.Router();
 const table = {};
+/* Jotform may send form-style or plain-text bodies; read them here (this router is mounted before the app's form parser) */
+router.use('/agent', express.urlencoded ? express.urlencoded({ extended: true, limit: '200kb' }) : (q, r, n) => n());
+router.use('/agent', express.text ? express.text({ type: ['text/*', 'application/x-www-form-urlencoded-fallback'], limit: '200kb' }) : (q, r, n) => n());
+router.use('/agent', (req, res, next) => { if (typeof req.body === 'string') { try { req.body = JSON.parse(req.body); } catch (e) { try { req.body = Object.fromEntries(new URLSearchParams(req.body)); } catch (e2) { req.body = {}; } } } next(); });
 { const g = router.get.bind(router), po = router.post.bind(router);
   router.get = (p, ...h) => { table['get ' + p] = h; return g(p, ...h); };
   router.post = (p, ...h) => { table['post ' + p] = h; return po(p, ...h); }; }
@@ -258,7 +262,7 @@ const doIt = [agentAuth, wrap(async (req, res) => {
   const a = Object.assign({}, req.query || {}, (req.body && typeof req.body === 'object') ? req.body : {});
   const name = String(a.action || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
   const t = ACTIONS[name];
-  if (!t) return res.status(400).json({ success: false, error: 'UNKNOWN_ACTION', message: 'Use one of: ' + Object.keys(ACTIONS).join(', ') });
+  if (!t) return res.status(400).json({ success: false, error: 'UNKNOWN_ACTION', message: 'Use one of: ' + Object.keys(ACTIONS).join(', '), received_keys: Object.keys(a), content_type: String(req.headers['content-type'] || ''), method: req.method });
   delete a.action;
   req.query = a; req.body = a;
   const chain = (table[t[0] + ' ' + t[1]] || []).slice(1);
