@@ -245,7 +245,7 @@
         (u.account_status !== 'deleted' ? '<button class="btn d s" data-act="u-purge" ' + a + '>Delete permanently</button>' : '') +
         (u.account_status === 'deleted' ? '<button class="btn p s" data-act="u-restore" ' + a + '>Restore account</button><button class="btn d s" data-act="u-purge" ' + a + '>Delete permanently</button>' : '<button class="btn d s" data-act="u-delete" ' + a + '>Delete account</button>') + '</div>';
       h += '<h2>Devices</h2>' + (j.sessions.length ? j.sessions.map(function (s) { return '<div class="sub">' + esc([s.device_type, s.device_model, s.os_version].filter(Boolean).join(' · ') || 'device') + ' · seen ' + when(s.last_seen_at) + (s.revoked_at ? ' · signed out' : '') + '</div>'; }).join('') : '<div class="sub">No sessions.</div>');
-      h += '<h2>Recent activity</h2>' + (j.events.length ? j.events.map(function (e) { return '<div class="sub">' + esc(e.name) + (e.screen ? ' · ' + esc(e.screen) : '') + (e.path ? ' · ' + esc(e.path) : '') + ' · ' + when(e.created_at) + '</div>'; }).join('') : '<div class="sub">Nothing recorded yet.</div>');
+      h += '<h2>Recent activity</h2>' + (j.events.length ? j.events.map(function (e) { return '<div class="row" style="padding:8px 10px"><div class="name" style="font-size:14px">' + esc(niceAct(e)) + '</div><div class="sub">' + when(e.created_at) + '</div></div>'; }).join('') : '<div class="sub">Nothing recorded yet.</div>');
       h += '<div class="acts"><button class="btn" data-act="close">Close</button></div>';
       openSheet(h);
     }).catch(fail);
@@ -453,6 +453,16 @@
     openSheet('<h3>' + esc(title) + '</h3><pre style="white-space:pre-wrap;word-break:break-word;background:#0b1220;color:#d6e2ff;padding:12px;border-radius:10px;font-size:12px;max-height:50vh;overflow:auto">' + esc(JSON.stringify(obj, null, 2)) + '</pre><div class="acts"><button class="btn" data-act="close">Close</button></div>');
   }
 
+  /* [AI2] readable activity */
+  function niceAct(e) {
+    var p = String(e.path || '').split('?')[0], n = String(e.name || ''), sc = String(e.screen || '');
+    var R = [[/\/auth\/login|\/auth\/signin/, 'Signed in'], [/\/auth\/signup|\/auth\/register/, 'Created an account'], [/\/auth\/delete/, 'Deleted the account'], [/\/stories/, 'Used Stories'], [/\/reels|\/reel/, 'Watched Reels'], [/\/posts\/[^/]+\/(react|like)|\/reactions/, 'Reacted to a post'], [/\/comments/, 'Commented on a post'], [/\/posts/, 'Looked at or created a post'], [/\/feed|\/home/, 'Opened the home feed'], [/\/follow/, 'Followed or unfollowed someone'], [/\/friends?/, 'Opened Friends'], [/\/messages|\/chat/, 'Used chat'], [/\/notifications/, 'Checked notifications'], [/\/search/, 'Searched'], [/\/sound|\/music/, 'Browsed sounds'], [/\/creator/, 'Opened the Creator program'], [/\/profile|\/users/, 'Viewed a profile'], [/\/settings|\/account/, 'Opened account settings'], [/\/report/, 'Reported something'], [/\/upload|\/media/, 'Uploaded media']];
+    var what = '';
+    for (var i = 0; i < R.length; i++) { if (R[i][0].test(p)) { what = R[i][1]; break; } }
+    if (!what && sc) what = 'Opened the ' + sc.replace(/[_-]+/g, ' ') + ' screen';
+    if (!what) what = n.replace(/[_-]+/g, ' ') || 'Used the app';
+    return what.charAt(0).toUpperCase() + what.slice(1);
+  }
   /* ---------------- chat media ---------------- */
   function vChatMedia() {
     hq('/chat-media').then(function (j) {
@@ -778,18 +788,30 @@
       view(h);
     }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
   }
+  /* [AI2] countries */
+  var WORLD = ["Afghanistan","Albania","Algeria","Andorra","Angola","Antigua and Barbuda","Argentina","Armenia","Australia","Austria","Azerbaijan","Bahamas","Bahrain","Bangladesh","Barbados","Belarus","Belgium","Belize","Benin","Bhutan","Bolivia","Bosnia and Herzegovina","Botswana","Brazil","Brunei","Bulgaria","Burkina Faso","Burundi","Cambodia","Cameroon","Canada","Cape Verde","Central African Republic","Chad","Chile","China","Colombia","Comoros","DR Congo","Republic of the Congo","Costa Rica","Ivory Coast","Croatia","Cuba","Cyprus","Czechia","Denmark","Djibouti","Dominica","Dominican Republic","Ecuador","Egypt","El Salvador","Equatorial Guinea","Eritrea","Estonia","Eswatini","Ethiopia","Fiji","Finland","France","Gabon","Gambia","Georgia","Germany","Ghana","Greece","Grenada","Guatemala","Guinea","Guinea-Bissau","Guyana","Haiti","Honduras","Hungary","Iceland","India","Indonesia","Iran","Iraq","Ireland","Israel","Italy","Jamaica","Japan","Jordan","Kazakhstan","Kenya","Kiribati","Kosovo","Kuwait","Kyrgyzstan","Laos","Latvia","Lebanon","Lesotho","Liberia","Libya","Liechtenstein","Lithuania","Luxembourg","Madagascar","Malawi","Malaysia","Maldives","Mali","Malta","Marshall Islands","Mauritania","Mauritius","Mexico","Micronesia","Moldova","Monaco","Mongolia","Montenegro","Morocco","Mozambique","Myanmar","Namibia","Nauru","Nepal","Netherlands","New Zealand","Nicaragua","Niger","Nigeria","North Korea","North Macedonia","Norway","Oman","Pakistan","Palau","Palestine","Panama","Papua New Guinea","Paraguay","Peru","Philippines","Poland","Portugal","Qatar","Romania","Russia","Rwanda","Saint Kitts and Nevis","Saint Lucia","Saint Vincent and the Grenadines","Samoa","San Marino","Sao Tome and Principe","Saudi Arabia","Senegal","Serbia","Seychelles","Sierra Leone","Singapore","Slovakia","Slovenia","Solomon Islands","Somalia","South Africa","South Korea","South Sudan","Spain","Sri Lanka","Sudan","Suriname","Sweden","Switzerland","Syria","Taiwan","Tajikistan","Tanzania","Thailand","Timor-Leste","Togo","Tonga","Trinidad and Tobago","Tunisia","Turkey","Turkmenistan","Tuvalu","Uganda","Ukraine","United Arab Emirates","United Kingdom","United States","Uruguay","Uzbekistan","Vanuatu","Vatican City","Venezuela","Vietnam","Yemen","Zambia","Zimbabwe"];
   function vCrCountries() {
     hq('/creator/countries').then(function (j) {
-      S.crc = {}; j.eligible.forEach(function (c) { S.crc[c] = 1; }); S.crAll = j.all.length ? j.all : j.eligible;
-      var h = '<div class="box"><div class="sub">Only people whose country is ticked can apply to become a creator. The list of all countries comes from the world country list.</div><div class="bar" style="margin-top:10px"><input id="ccq" placeholder="Search a country"><button class="btn" data-act="cr-call">Select all shown</button><button class="btn" data-act="cr-cnone">Clear all shown</button><button class="btn p" data-act="cr-csave">Save</button></div><div class="mut" id="ccn" style="margin-bottom:8px"></div><div class="cgrid" id="ccgrid"></div></div>';
-      view(h); drawCountries();
+      S.crc = {}; (j.eligible || []).forEach(function (c) { S.crc[c] = 1; });
+      var all = (j.all && j.all.length > 100) ? j.all.slice() : WORLD.slice();
+      (j.eligible || []).forEach(function (c) { if (all.indexOf(c) < 0) all.push(c); });
+      S.crAll = all.sort();
+      view('<div class="box"><div class="sub">Pick a country from the list and tap <b>Add</b>. Only people living in the countries shown under <b>Eligible countries</b> can apply to become a creator or use monetization. Remove a country with its <b>x</b>. Changes are saved straight away.</div>' +
+        '<div class="lab">Add a country</div><div class="bar"><select id="ccsel" style="flex:1"></select><button class="btn p" data-act="cr-cadd1">Add</button></div>' +
+        '<div class="acts"><button class="btn s" data-act="cr-call">Add every country</button><button class="btn d s" data-act="cr-cnone">Remove all</button></div></div>' +
+        '<div class="box" style="margin-top:12px"><div class="name" id="ccn"></div><div id="ccchips" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px"></div></div>');
+      drawCountries();
     }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
   }
   function drawCountries() {
-    var g = document.getElementById('ccgrid'); if (!g) return;
-    var q = (document.getElementById('ccq') || { value: '' }).value.toLowerCase();
-    g.innerHTML = S.crAll.filter(function (c) { return !q || c.toLowerCase().indexOf(q) >= 0; }).map(function (c) { return '<label><input type="checkbox" data-c="' + esc(c) + '"' + (S.crc[c] ? ' checked' : '') + '>' + esc(c) + '</label>'; }).join('');
-    var cnt = Object.keys(S.crc).filter(function (k) { return S.crc[k]; }).length; var el = document.getElementById('ccn'); if (el) el.textContent = cnt + ' country(ies) selected';
+    var sel = document.getElementById('ccsel'), ch = document.getElementById('ccchips'); if (!sel || !ch) return;
+    sel.innerHTML = '<option value="">Choose a country...</option>' + S.crAll.filter(function (c) { return !S.crc[c]; }).map(function (c) { return '<option value="' + esc(c) + '">' + esc(c) + '</option>'; }).join('');
+    var on = Object.keys(S.crc).filter(function (k) { return S.crc[k]; }).sort();
+    ch.innerHTML = on.length ? on.map(function (c) { return '<span class="tag g" style="font-size:13px;padding:6px 10px">' + esc(c) + ' <a href="#" data-act="cr-crem" data-c="' + esc(c) + '" style="margin-left:6px;text-decoration:none;color:inherit;font-weight:700">x</a></span>'; }).join('') : '<span class="mut">No country is eligible yet. Nobody can apply.</span>';
+    var el = document.getElementById('ccn'); if (el) el.textContent = 'Eligible countries (' + on.length + ')';
+  }
+  function saveCountries(msg) {
+    return hq('/creator/countries', 'POST', { countries: Object.keys(S.crc).filter(function (k) { return S.crc[k]; }) }).then(function (r) { toast(msg || (r.eligible.length + ' countries saved')); }).catch(fail);
   }
   var CFG_LABELS = [
     ['Monetization targets', [['bx_target', 'BX to earn'], ['window_days', 'Days to do it'], ['extra_days', 'Last-chance extra days'], ['min_originals', 'Original posts needed'], ['min_account_days', 'Account age (days)'], ['min_online_hours', 'Hours in the app'], ['max_failed_daily', 'Skipped daily tasks that cancel']]],
@@ -858,7 +880,12 @@
     if (act === 'ai-testall') { return hq('/aikeys/test-all', 'POST', {}).then(function (r) { aiShow('All keys', r); render(); }).catch(fail); }
     if (act === 'ai-toggle') { return hq('/aikeys/' + id + '/toggle', 'POST', {}).then(function () { render(); }).catch(fail); }
     if (act === 'ai-del') { return confirmBox('Delete this key?', 'It is removed from the app. The key still exists in your Google account.', 'Delete', function () { hq('/aikeys/' + id, 'DELETE').then(function () { toast('Deleted'); closeSheet(); render(); }).catch(fail); }, true); }
-    if (act === 'ai-model') { return hq('/aikeys').then(function (j) { form('AI model', 'The Gemini model the app uses. If a test says model not found, type another name from Google AI Studio.', [{ name: 'model', label: 'Model name', value: j.model }], 'Save', function (v) { hq('/aikeys/model', 'POST', { model: v.model }).then(function () { toast('Saved'); closeSheet(); render(); }).catch(fail); }); }).catch(fail); }
+    if (act === 'ai-model') { return hq('/aikeys/models').then(function (j) {
+      var opts = (j.models || []).map(function (m) { return [m.name, m.name + (m.label ? ' - ' + m.label : '')]; });
+      if (j.current && !opts.some(function (o) { return o[0] === j.current; })) opts.unshift([j.current, j.current + ' (current)']);
+      if (!opts.length) { return form('AI model', (j.message || 'Could not load the list.') + ' Type a model name instead.', [{ name: 'model', label: 'Model name', value: j.current }], 'Save', function (v) { hq('/aikeys/model', 'POST', { model: v.model }).then(function () { toast('Saved'); closeSheet(); render(); }).catch(fail); }); }
+      form('Choose the AI model', 'These are the models your key can use right now. The first ones are the fastest and cheapest. Pick one, save, then press Test API.', [{ name: 'model', label: 'Model', type: 'select', options: opts, value: j.current }], 'Use this model', function (v) { hq('/aikeys/model', 'POST', { model: v.model }).then(function () { toast('Model saved'); closeSheet(); render(); }).catch(fail); });
+    }).catch(fail); }
     if (act === 'ag-key') { return confirmBox('Make a new key', 'Any AI already connected with the old key stops working until you paste the new one.', 'Make key', function () { hq('/agent/key', 'POST', {}).then(function (r) { openSheet('<h3>Your AI key</h3><div class="sub">Shown once. Copy it into your AI tool as the header <b>x-agent-key</b>.</div><div class="box" style="margin:10px 0;font-size:15px;font-family:monospace;word-break:break-all;user-select:all">' + esc(r.key) + '</div><div class="acts"><button class="btn" data-act="close">Done</button></div>'); }).catch(fail); }); }
     if (act === 'ag-share') { return hq('/agent').then(function (j) { return hq('/agent/settings', 'POST', { shareRestricted: !j.shareRestricted }); }).then(function () { toast('Updated'); render(); }).catch(fail); }
     if (act === 'ag-add') { return agForm(null); }
@@ -894,7 +921,9 @@
     if (act === 'cr-app') { var dec = el.getAttribute('data-d'); return form(dec === 'approve' ? 'Approve this creator?' : 'Reject this application?', dec === 'approve' ? 'Monetization is switched on and they get a notification.' : 'They get a notification with your reason and can apply again.', [{ name: 'note', label: dec === 'approve' ? 'Note (optional)' : 'Reason shown to the user', type: 'textarea' }], dec === 'approve' ? 'Approve' : 'Reject', function (v) { hq('/creator/applications/' + id + '/decision', 'POST', { decision: dec, note: v.note }).then(function () { toast('Done'); closeSheet(); render(); }).catch(fail); }, dec !== 'approve'); }
     if (act === 'cr-miss') return hq('/creator/misses/' + id, 'POST', { decision: el.getAttribute('data-d') }).then(function (r) { toast(r.decision === 'excused' ? 'Excused - does not count against them' : 'Declined - still counts'); render(); }).catch(fail);
     if (act === 'cr-bx') { var uu = el.getAttribute('data-u'); return form('Adjust BX for @' + uu, 'Use a negative number to remove BX.', [{ name: 'amount', label: 'Amount', type: 'number' }, { name: 'reason', label: 'Reason' }], 'Apply', function (v) { hq('/creator/bx', 'POST', { userId: id, amount: Number(v.amount), reason: v.reason }).then(function (r) { toast('Balance now ' + n(r.wallet.balance)); closeSheet(); render(); }).catch(fail); }); }
-    if (act === 'cr-call' || act === 'cr-cnone') { var q = (document.getElementById('ccq') || { value: '' }).value.toLowerCase(); S.crAll.forEach(function (c) { if (!q || c.toLowerCase().indexOf(q) >= 0) { if (act === 'cr-call') S.crc[c] = 1; else delete S.crc[c]; } }); return drawCountries(); }
+    if (act === 'cr-cadd1') { var cs = document.getElementById('ccsel'); if (!cs || !cs.value) { toast('Choose a country first'); return; } S.crc[cs.value] = 1; drawCountries(); return saveCountries('Added'); }
+    if (act === 'cr-crem') { ev.preventDefault(); delete S.crc[el.getAttribute('data-c')]; drawCountries(); return saveCountries('Removed'); }
+    if (act === 'cr-call' || act === 'cr-cnone') { var q = (document.getElementById('ccq') || { value: '' }).value.toLowerCase(); S.crAll.forEach(function (c) { if (!q || c.toLowerCase().indexOf(q) >= 0) { if (act === 'cr-call') S.crc[c] = 1; else delete S.crc[c]; } }); drawCountries(); return saveCountries(); }
     if (act === 'cr-csave') return hq('/creator/countries', 'POST', { countries: Object.keys(S.crc).filter(function (k) { return S.crc[k]; }) }).then(function (r) { toast(r.eligible.length + ' countries saved'); }).catch(fail);
     if (act === 'cr-cfgsave') { var body = {}; document.querySelectorAll('[data-cfg]').forEach(function (i) { body[i.getAttribute('data-cfg')] = Number(i.value); }); return hq('/creator/config', 'POST', body).then(function () { toast('Rules saved'); }).catch(fail); }
     if (act === 'user') return openUser(id);

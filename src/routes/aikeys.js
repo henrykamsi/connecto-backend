@@ -55,6 +55,31 @@ async function callGemini(key, model, prompt, opts) {
   return { status: 'error', http: r.status, message: em.slice(0, 200) || 'Unexpected answer.' };
 }
 
+async function listModels(key) {
+  try {
+    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', { headers: { 'x-goog-api-key': key }, signal: AbortSignal.timeout(20000) });
+    const j = await r.json();
+    if (!r.ok) return { ok: false, error: (j && j.error && j.error.message) || ('HTTP ' + r.status) };
+    const out = (j.models || []).filter((m) => (m.supportedGenerationMethods || []).includes('generateContent'))
+      .map((m) => ({ name: String(m.name || '').replace(/^models\//, ''), label: m.displayName || '' }))
+      .filter((m) => m.name && !/embed|imagen|tts|audio|live|image|aqa|robotics|computer-use|veo/i.test(m.name));
+    const rank = (n) => (/flash-lite/.test(n) ? 0 : /flash/.test(n) ? 1 : /pro/.test(n) ? 3 : 2) + (/preview|exp|thinking/.test(n) ? 10 : 0);
+    out.sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name));
+    return { ok: true, models: out };
+  } catch (e) { return { ok: false, error: e.message || String(e) }; }
+}
+async function firstKey() {
+  for (const k of await rows("SELECT key_enc FROM ai_keys WHERE active=1 AND status<>'invalid' ORDER BY created_at ASC")) { try { return dec(k.key_enc); } catch (e) { /* next */ } }
+  return null;
+}
+async function autoModel(key) {
+  const l = await listModels(key);
+  if (!l.ok || !l.models.length) return null;
+  const m = l.models[0].name;
+  await run('INSERT INTO ai_settings (key,value) VALUES ($1,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ['model', m]);
+  return m;
+}
+
 async function saveVerdict(id, v) {
   const nextMidnightPT = () => { const d = new Date(); d.setUTCHours(8, 0, 0, 0); if (d <= new Date()) d.setUTCDate(d.getUTCDate() + 1); return d.toISOString(); };
   let cd = null;
@@ -71,7 +96,8 @@ async function generate(prompt, opts) {
     const cd = await one('SELECT cooldown_until FROM ai_keys WHERE id=$1', [k.id]);
     if (cd && cd.cooldown_until && Date.parse(cd.cooldown_until) > now) { lastErr = 'All keys are at their limit right now.'; continue; }
     let key; try { key = dec(k.key_enc); } catch (e) { continue; }
-    const v = await callGemini(key, model, prompt, Object.assign({ maxTokens: 800 }, opts || {}));
+    let v = await callGemini(key, model, prompt, Object.assign({ maxTokens: 800 }, opts || {}));
+    if (v.status === 'model') { const m2 = await autoModel(key); if (m2) v = await callGemini(key, m2, prompt, Object.assign({ maxTokens: 800 }, opts || {})); }
     await run('UPDATE ai_keys SET uses=uses+1 WHERE id=$1', [k.id]);
     if (v.status === 'active') { if (v.text) await run("UPDATE ai_keys SET status='active', cooldown_until=NULL WHERE id=$1", [k.id]); return { ok: true, text: v.text, keyId: k.id }; }
     await saveVerdict(k.id, v); lastErr = v.message;       // try the next key
@@ -99,19 +125,23 @@ function admin(r, d) {
     const id = uuid();
     await run('INSERT INTO ai_keys (id,label,key_enc,key_tail) VALUES ($1,$2,$3,$4)', [id, label, enc(key), key.slice(-4)]);
     await audit(req, 'AI_KEY_ADDED', 'system', id, null, label);
-    const v = await callGemini(key, await getModel(), 'Reply with the single word: ok');
+    let model = await getModel(), v = await callGemini(key, model, 'Reply with the single word: ok'), note;
+    if (v.status === 'model') { const m2 = await autoModel(key); if (m2) { note = 'The model "' + model + '" was not available, so the app switched to "' + m2 + '".'; model = m2; v = await callGemini(key, model, 'Reply with the single word: ok'); } }
     await saveVerdict(id, v);
-    res.json({ success: true, id, test: { status: v.status, http_status: v.http, message: v.message } });
+    res.json({ success: true, id, test: { status: v.status, http_status: v.http, model, message: v.message, note } });
   }));
   r.post('/hq/aikeys/:id/test', adminAuth, w(async (req, res) => {
     await ensure();
     const k = await one('SELECT * FROM ai_keys WHERE id=$1', [req.params.id]);
     if (!k) return res.status(404).json({ success: false, error: 'NOT_FOUND' });
-    const model = await getModel();
+    let model = await getModel();
     let key; try { key = dec(k.key_enc); } catch (e) { return res.json({ success: true, test: { status: 'error', message: 'Could not read this key. Delete it and add it again.' } }); }
-    const v = await callGemini(key, model, 'Reply with the single word: ok');
+    let v = await callGemini(key, model, 'Reply with the single word: ok'), note;
+    if (v.status === 'model') { const m2 = await autoModel(key); if (m2) { note = 'The model "' + model + '" was not available, so the app switched to "' + m2 + '".'; model = m2; v = await callGemini(key, model, 'Reply with the single word: ok'); } }
     await saveVerdict(k.id, v);
-    res.json({ success: true, test: { key: k.label + ' ' + mask(k.key_tail), model, status: v.status, http_status: v.http, message: v.message, reply: v.text || undefined } });
+    let extra = { note };
+    if (v.status === 'model') { const l = await listModels(key); if (l.ok) extra.models_you_can_use = l.models.slice(0, 8).map((m) => m.name); extra.tip = 'Tap Change model and pick one from the list.'; }
+    res.json({ success: true, test: Object.assign({ key: k.label + ' ' + mask(k.key_tail), model, status: v.status, http_status: v.http, message: v.message, reply: v.text || undefined }, extra) });
   }));
   r.post('/hq/aikeys/test-all', adminAuth, w(async (req, res) => {
     await ensure();
@@ -132,6 +162,13 @@ function admin(r, d) {
     await audit(req, 'AI_KEY_REMOVED', 'system', req.params.id, null, '');
     res.json({ success: true });
   }));
+  r.get('/hq/aikeys/models', adminAuth, w(async (req, res) => {
+    await ensure();
+    const key = await firstKey();
+    if (!key) return res.json({ success: true, models: [], current: await getModel(), message: 'Add a working key first.' });
+    const l = await listModels(key);
+    res.json({ success: true, current: await getModel(), models: l.ok ? l.models : [], message: l.ok ? undefined : l.error });
+  }));
   r.post('/hq/aikeys/model', adminAuth, w(async (req, res) => {
     await ensure();
     const m = s(req.body && req.body.model, 80).replace(/[^a-zA-Z0-9._-]/g, '');
@@ -140,4 +177,4 @@ function admin(r, d) {
     res.json({ success: true, model: m });
   }));
 }
-module.exports = { admin, generate };
+module.exports = { admin, generate, listModels };
