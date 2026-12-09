@@ -73,7 +73,7 @@
   var TABS = [
     ['#', 'Command center'], ['overview', 'Overview'], ['health', 'System check'],
     ['#', 'Creator program'], ['cr_overview', 'Creator overview'], ['cr_apps', 'Applications'], ['cr_tasks', 'Tasks'], ['cr_people', 'Task performance'], ['cr_board', 'Leaderboard'], ['cr_misses', 'Skipped challenges'], ['cr_content', 'Challenge screen text'], ['cr_countries', 'Eligible countries'], ['cr_settings', 'Rules & BX'],
-    ['#', 'People & content'], ['users', 'Users'], ['appeals', 'Appeal requests'], ['contact', 'Contact messages'], ['chatmedia', 'Chat media'], ['stories', 'Stories'], ['social', 'Social'], ['agent', 'AI Agent'], ['usernames', 'Usernames'], ['deleted', 'Deleted accounts'], ['signups', 'Sign-up codes'], ['posts', 'Posts'], ['comments', 'Comments'], ['reports', 'Reports'], ['suspicious', 'Suspicious'],
+    ['#', 'People & content'], ['users', 'Users'], ['appeals', 'Appeal requests'], ['contact', 'Contact messages'], ['chatmedia', 'Chat media'], ['stories', 'Stories'], ['social', 'Social'], ['agent', 'AI Agent'], ['aikeys', 'AI Keys'], ['usernames', 'Usernames'], ['deleted', 'Deleted accounts'], ['signups', 'Sign-up codes'], ['posts', 'Posts'], ['comments', 'Comments'], ['reports', 'Reports'], ['suspicious', 'Suspicious'],
     ['#', 'Communicate'], ['messages', 'Messages'],
     ['#', 'Control'], ['switches', 'Switches & versions'], ['safety', 'Safety'], ['geo', 'Locations'], ['live', 'Live'],
     ['#', 'Admin'], ['credentials', 'Credentials'], ['orgs', 'Organizations'], ['audit', 'Audit']
@@ -81,7 +81,7 @@
   var TITLES = { overview: ['Overview', 'Users, growth, content and traffic at a glance'], health: ['System check', 'Live test that blocks, switches and logout are enforced'],
     cr_overview: ['Creator overview', 'How the creator program is doing'], cr_apps: ['Creator applications', 'Who applied, what they meet, what they still need'], cr_tasks: ['Creator tasks', 'Daily and weekly challenges - create, edit and drop them'],
     cr_people: ['Task performance', 'Who completes their tasks and who does not'], cr_board: ['Leaderboard', 'BX ranking of creators'], cr_content: ['Challenge screen text', 'Header, title, description, read-more and buttons that creators see'], cr_misses: ['Skipped challenges', 'Approve (excuse) or decline missed tasks'], cr_countries: ['Eligible countries', 'Where people can apply to become a creator'], cr_settings: ['Rules & BX', 'Targets, thresholds and rewards'],
-    appeals: ['Appeal requests', 'People who are blocked or suspended asking to be let back in'], contact: ['Contact messages', 'Messages people sent from inside the app'], chatmedia: ['Chat media', 'Voice notes, photos and videos sent inside chats'], stories: ['Stories', 'Live 24-hour stories - remove anything that breaks the rules'], social: ['Social', 'Friends, follows, views and who is online'], agent: ['AI Agent', 'The knowledge your AI assistant uses, and its connection key'], usernames: ['Usernames', 'Every username is unique - find and fix clashes'], deleted: ['Deleted accounts', 'Accounts that closed themselves or were deleted - wipe them for good'], signups: ['Sign-up codes', 'Email codes people are using to create accounts'],
+    appeals: ['Appeal requests', 'People who are blocked or suspended asking to be let back in'], contact: ['Contact messages', 'Messages people sent from inside the app'], chatmedia: ['Chat media', 'Voice notes, photos and videos sent inside chats'], stories: ['Stories', 'Live 24-hour stories - remove anything that breaks the rules'], social: ['Social', 'Friends, follows, views and who is online'], aikeys: ['AI Keys', 'Add Gemini keys, test them, and let the app switch between them when one runs out'], agent: ['AI Agent', 'The knowledge your AI assistant uses, and its connection key'], usernames: ['Usernames', 'Every username is unique - find and fix clashes'], deleted: ['Deleted accounts', 'Accounts that closed themselves or were deleted - wipe them for good'], signups: ['Sign-up codes', 'Email codes people are using to create accounts'],
     users: ['Users', 'Find and manage any account'], posts: ['Posts', 'Review, boost or limit posts'], comments: ['Comments', 'Search and remove comments'], reports: ['Reports', 'What people reported'], suspicious: ['Suspicious activity', 'Accounts that look hacked or abusive'],
     messages: ['Messages', 'Broadcast to everyone or a group'], switches: ['Switches & versions', 'Turn parts of the app on or off, banner, maintenance and forced updates'], safety: ['Safety', 'Blocked words and filters'], geo: ['Locations', 'Where users are'], live: ['Live activity', 'What is happening right now'],
     credentials: ['Credentials', 'Service keys'], orgs: ['Organizations', 'Brand and group accounts'], audit: ['Audit log', 'Everything admins did'] };
@@ -95,7 +95,7 @@
     var t = S.tab;
     document.querySelectorAll('.nav button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-tab') === t); });
     view('<div class="mut">Loading...</div>');
-    var V = { overview: vOverview, users: vUsers, appeals: vAppeals, contact: vContact, chatmedia: vChatMedia, stories: vStories, social: vSocial, agent: vAgent, usernames: vUsernames, deleted: vDeleted, signups: vSignups, posts: vPosts, reports: vReports, messages: vMessages, safety: vSafety, orgs: vOrgs, switches: vSwitches, audit: vAudit, health: vHealth, suspicious: vSuspicious, comments: vComments, geo: vGeo, credentials: vCreds, live: vLive,
+    var V = { overview: vOverview, users: vUsers, appeals: vAppeals, contact: vContact, chatmedia: vChatMedia, stories: vStories, social: vSocial, agent: vAgent, aikeys: vAiKeys, usernames: vUsernames, deleted: vDeleted, signups: vSignups, posts: vPosts, reports: vReports, messages: vMessages, safety: vSafety, orgs: vOrgs, switches: vSwitches, audit: vAudit, health: vHealth, suspicious: vSuspicious, comments: vComments, geo: vGeo, credentials: vCreds, live: vLive,
       cr_overview: vCrOverview, cr_apps: vCrApps, cr_tasks: vCrTasks, cr_people: vCrPeople, cr_board: vCrBoard, cr_misses: vCrMisses, cr_content: vCrContent, cr_countries: vCrCountries, cr_settings: vCrSettings };
     (V[t] || vOverview)();
   }
@@ -429,6 +429,28 @@
     form(k.id ? 'Edit note' : 'Add a note', 'The AI reads this when people ask.', [{ name: 'category', label: 'Group (about, rules, news, account...)', value: k.category || 'general' }, { name: 'title', label: 'Title', value: k.title || '' }, { name: 'content', type: 'textarea', label: 'What the AI should know', value: k.content || '' }], 'Save', function (v) {
       hq('/agent/knowledge', 'POST', { id: k.id, category: v.category, title: v.title, content: v.content }).then(function () { toast('Saved'); closeSheet(); render(); }).catch(fail);
     });
+  }
+
+  /* ---------------- AI keys ---------------- */
+  window.__aiK = {};
+  function aiTag(k) {
+    if (!k.active) return '<span class="tag">off</span>';
+    var m = { active: ['g', 'active'], limit: ['y', 'limit reached'], invalid: ['r', 'not valid'], model: ['y', 'model not found'], error: ['y', 'error'], untested: ['', 'not tested'] }[k.status] || ['', k.status];
+    return '<span class="tag ' + m[0] + '">' + m[1] + '</span>';
+  }
+  function vAiKeys() {
+    hq('/aikeys').then(function (j) {
+      window.__aiK = {}; j.keys.forEach(function (k) { window.__aiK[k.id] = k; });
+      var h = '<div class="row"><div class="name">AI keys (' + j.keys.length + ')</div><div class="sub">Model: <b>' + esc(j.model) + '</b>. The app uses the keys in turn and skips any that hit their limit, then comes back to them. Keys are stored scrambled and never shown again.</div><div class="acts"><button class="btn p s" data-act="ai-add">Add a key</button><button class="btn s" data-act="ai-testall">Test all</button><button class="btn s" data-act="ai-model">Change model</button></div></div>';
+      h += j.keys.length ? j.keys.map(function (k) {
+        return '<div class="row"><div class="name">' + esc(k.label) + ' <span class="tag">' + esc(k.tail) + '</span> ' + aiTag(k) + '</div><div class="sub">' + esc(k.message || 'Not tested yet') + (k.checked ? ' · checked ' + when(k.checked) : '') + ' · used ' + k.uses + ' times</div>' +
+          '<div class="acts"><button class="btn p s" data-act="ai-test" data-id="' + esc(k.id) + '">Test API</button><button class="btn s" data-act="ai-toggle" data-id="' + esc(k.id) + '">' + (k.active ? 'Turn off' : 'Turn on') + '</button><button class="btn d s" data-act="ai-del" data-id="' + esc(k.id) + '">Delete</button></div></div>';
+      }).join('') : '<div class="row mut">No keys yet. Tap Add a key and paste the key from Google AI Studio.</div>';
+      view(h);
+    }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
+  }
+  function aiShow(title, obj) {
+    openSheet('<h3>' + esc(title) + '</h3><pre style="white-space:pre-wrap;word-break:break-word;background:#0b1220;color:#d6e2ff;padding:12px;border-radius:10px;font-size:12px;max-height:50vh;overflow:auto">' + esc(JSON.stringify(obj, null, 2)) + '</pre><div class="acts"><button class="btn" data-act="close">Close</button></div>');
   }
 
   /* ---------------- chat media ---------------- */
@@ -831,6 +853,12 @@
     if (act === 'refresh') return render();
     if (act === 'cm-wipe') { var nm = { voice: 'voice notes', image: 'chat photos', video: 'chat videos' }[id]; return confirmBox('Delete all ' + nm + '?', 'Every ' + nm + ' file is removed from storage for everybody. In chats people will see ' + (id === 'voice' ? '"Voice record cleared"' : 'that the file was removed') + '. This cannot be undone.', 'Delete all', function () { hq('/chat-media/wipe', 'POST', { kind: id }).then(function (r) { toast('Cleared ' + r.cleared + ' file(s)'); render(); }).catch(fail); }, true); }
     if (act === 'st-del') { return confirmBox('Remove this story?', 'It disappears for everyone right now.', 'Remove', function () { hq('/stories/' + id, 'DELETE').then(function () { toast('Removed'); render(); }).catch(fail); }, true); }
+    if (act === 'ai-add') { return form('Add an AI key', 'Paste the key from Google AI Studio. It is tested right away.', [{ name: 'label', label: 'Name (for you)', value: 'Key ' + (Object.keys(window.__aiK).length + 1) }, { name: 'key', label: 'API key', ph: 'AIza...' }], 'Add and test', function (v) { hq('/aikeys', 'POST', { label: v.label, key: v.key }).then(function (r) { aiShow('Key added. Test result', r.test); render(); }).catch(fail); }); }
+    if (act === 'ai-test') { return hq('/aikeys/' + id + '/test', 'POST', {}).then(function (r) { aiShow('Test result', r.test); render(); }).catch(fail); }
+    if (act === 'ai-testall') { return hq('/aikeys/test-all', 'POST', {}).then(function (r) { aiShow('All keys', r); render(); }).catch(fail); }
+    if (act === 'ai-toggle') { return hq('/aikeys/' + id + '/toggle', 'POST', {}).then(function () { render(); }).catch(fail); }
+    if (act === 'ai-del') { return confirmBox('Delete this key?', 'It is removed from the app. The key still exists in your Google account.', 'Delete', function () { hq('/aikeys/' + id, 'DELETE').then(function () { toast('Deleted'); closeSheet(); render(); }).catch(fail); }, true); }
+    if (act === 'ai-model') { return hq('/aikeys').then(function (j) { form('AI model', 'The Gemini model the app uses. If a test says model not found, type another name from Google AI Studio.', [{ name: 'model', label: 'Model name', value: j.model }], 'Save', function (v) { hq('/aikeys/model', 'POST', { model: v.model }).then(function () { toast('Saved'); closeSheet(); render(); }).catch(fail); }); }).catch(fail); }
     if (act === 'ag-key') { return confirmBox('Make a new key', 'Any AI already connected with the old key stops working until you paste the new one.', 'Make key', function () { hq('/agent/key', 'POST', {}).then(function (r) { openSheet('<h3>Your AI key</h3><div class="sub">Shown once. Copy it into your AI tool as the header <b>x-agent-key</b>.</div><div class="box" style="margin:10px 0;font-size:15px;font-family:monospace;word-break:break-all;user-select:all">' + esc(r.key) + '</div><div class="acts"><button class="btn" data-act="close">Done</button></div>'); }).catch(fail); }); }
     if (act === 'ag-share') { return hq('/agent').then(function (j) { return hq('/agent/settings', 'POST', { shareRestricted: !j.shareRestricted }); }).then(function () { toast('Updated'); render(); }).catch(fail); }
     if (act === 'ag-add') { return agForm(null); }

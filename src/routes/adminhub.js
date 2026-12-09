@@ -768,6 +768,7 @@ try { require("./social2").admin(router, { adminAuth, wrap, audit }); } catch (e
 try { const b2 = require("./batch2"); router.use(b2.router); b2.admin(router, { adminAuth, wrap, audit, forget, one }); } catch (e) { console.error("[BATCH2] hook:", e.message); }
 try { require("./adminhq3").admin(router, { adminAuth, wrap, audit, forget }); } catch (e) { console.error("[HQ3] admin hook:", e.message); } /* [HQ3] admin */
 try { require("./agentapi").admin(router, { adminAuth, wrap, audit, forget }); } catch (e) { console.error("[AGENT] admin hook:", e.message); } /* [AGENT] admin */
+try { require("./aikeys").admin(router, { adminAuth, wrap, audit, forget }); } catch (e) { console.error("[AIKEYS] admin hook:", e.message); } /* [AIKEYS] admin */
 try { require("./creator").admin(router, { adminAuth, wrap, audit }); } catch (e) { console.error("[CREATOR] admin hook:", e.message); }
 if (sec) { sec.setChangeHook((uid) => forget(uid)); router.use("/", sec.router); }
 
