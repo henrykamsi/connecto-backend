@@ -265,9 +265,25 @@ const ACTIONS = {
 };
 const doIt = [agentAuth, wrap(async (req, res) => {
   const a = Object.assign({}, req.query || {}, (req.body && typeof req.body === 'object') ? req.body : {});
-  const name = String(a.action || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  let name = String(a.action || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+  if (!ACTIONS[name]) {
+    /* be forgiving: the AI may write a sentence, or leave action empty */
+    const hit = Object.keys(ACTIONS).find((k) => name.indexOf(k) !== -1);
+    const words = [['trend', 'trending'], ['popular', 'trending'], ['delete', 'delete_post'], ['remove', 'delete_post'], ['performance', 'my_performance'], ['engagement', 'my_performance'], ['account', 'my_account'], ['verify', 'verify_start'], ['code', 'verify_confirm'], ['knowledge', 'knowledge'], ['info', 'knowledge'], ['profile', 'user'], ['post', 'post']];
+    const w = words.find((x) => name.indexOf(x[0]) !== -1);
+    if (hit) name = hit; else if (w) name = w[1];
+    else if (!name) {
+      if (a.confirm_token) name = 'delete_post';
+      else if (a.session) name = 'my_account';
+      else if (a.username && a.code) name = 'verify_confirm';
+      else if (a.post_id) name = 'post';
+      else if (a.q) name = 'knowledge';
+      else if (a.username) name = 'user';
+      else name = 'trending';
+    }
+  }
   const t = ACTIONS[name];
-  if (!t) return res.status(400).json({ success: false, error: 'UNKNOWN_ACTION', message: 'Use one of: ' + Object.keys(ACTIONS).join(', '), received_keys: Object.keys(a), content_type: String(req.headers['content-type'] || ''), method: req.method });
+  if (!t) return res.status(400).json({ success: false, error: 'UNKNOWN_ACTION', message: 'Use one of: ' + Object.keys(ACTIONS).join(', '), received_keys: Object.keys(a), received_action: String(a.action == null ? '' : a.action).slice(0, 60), content_type: String(req.headers['content-type'] || ''), method: req.method });
   delete a.action;
   req.query = a; req.body = a;
   const chain = (table[t[0] + ' ' + t[1]] || []).slice(1);
