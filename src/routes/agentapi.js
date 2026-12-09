@@ -114,7 +114,7 @@ router.get('/agent/trending', agentAuth, wrap(async (req, res) => {
     list = await rows(`SELECT p.id, p.text, p.created_at, u.username, ${POST_STATS},
         (SELECT media_type FROM media m WHERE m.post_id=p.id AND m.deleted_at IS NULL LIMIT 1) media_type
       FROM posts p JOIN users u ON u.id=p.author_id
-      WHERE p.deleted_at IS NULL AND lower(COALESCE(p.audience,'everyone'))='everyone' AND replace(p.created_at,'T',' ') >= $1 AND COALESCE(u.account_status,'active')<>'deleted'`, [since]);
+      WHERE p.deleted_at IS NULL AND lower(COALESCE(p.audience,'everyone')) IN ('everyone','public','all') AND replace(p.created_at,'T',' ') >= $1 AND COALESCE(u.account_status,'active')<>'deleted'`, [since]);
     used = d; if (list.length) break;
   }
   list.sort((a, b) => score(b) - score(a));
@@ -135,7 +135,7 @@ router.get('/agent/post', agentAuth, wrap(async (req, res) => {
   const p = await one(`SELECT p.id, p.text, p.created_at, p.audience, p.warning_label, u.username, ${POST_STATS},
       (SELECT media_type FROM media m WHERE m.post_id=p.id AND m.deleted_at IS NULL LIMIT 1) media_type
     FROM posts p JOIN users u ON u.id=p.author_id WHERE p.id=$1 AND p.deleted_at IS NULL`, [s(req.query.post_id, 80)]);
-  if (!p || !['everyone', 'Everyone'].includes(String(p.audience || 'everyone'))) return res.status(404).json({ success: false, error: 'NOT_FOUND', message: 'That post is not public or does not exist.' });
+  if (!p || !['everyone', 'public', 'all'].includes(String(p.audience || 'everyone').toLowerCase())) return res.status(404).json({ success: false, error: 'NOT_FOUND', message: 'That post is not public or does not exist.' });
   res.json({ success: true, post: { post_id: p.id, by: p.username, kind: p.media_type || 'text', text: snip(p.text, 1200), posted: p.created_at, likes: num(p.likes), comments: num(p.comments), views: num(p.views), warning_label: p.warning_label || null } });
 }));
 
