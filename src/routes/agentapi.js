@@ -107,14 +107,19 @@ router.get('/agent/knowledge', agentAuth, wrap(async (req, res) => {
 }));
 
 router.get('/agent/trending', agentAuth, wrap(async (req, res) => {
-  const days = Math.min(30, Math.max(1, num(req.query.days) || 7)), limit = Math.min(10, Math.max(1, num(req.query.limit) || 5));
-  const since = new Date(Date.now() - days * 86400e3).toISOString();
-  const list = await rows(`SELECT p.id, p.text, p.created_at, u.username, ${POST_STATS},
-      (SELECT media_type FROM media m WHERE m.post_id=p.id AND m.deleted_at IS NULL LIMIT 1) media_type
-    FROM posts p JOIN users u ON u.id=p.author_id
-    WHERE p.deleted_at IS NULL AND COALESCE(p.audience,'everyone') IN ('everyone','Everyone') AND p.created_at >= $1 AND COALESCE(u.account_status,'active')='active'`, [since]);
+  const want = Math.min(365, Math.max(1, num(req.query.days) || 7)), limit = Math.min(10, Math.max(1, num(req.query.limit) || 5));
+  let used = want, list = [];
+  for (const d of [want, 30, 90, 365].filter((x, i, arr) => x >= want && arr.indexOf(x) === i)) {
+    const since = new Date(Date.now() - d * 86400e3).toISOString().replace('T', ' ').slice(0, 19);
+    list = await rows(`SELECT p.id, p.text, p.created_at, u.username, ${POST_STATS},
+        (SELECT media_type FROM media m WHERE m.post_id=p.id AND m.deleted_at IS NULL LIMIT 1) media_type
+      FROM posts p JOIN users u ON u.id=p.author_id
+      WHERE p.deleted_at IS NULL AND lower(COALESCE(p.audience,'everyone'))='everyone' AND replace(p.created_at,'T',' ') >= $1 AND COALESCE(u.account_status,'active')<>'deleted'`, [since]);
+    used = d; if (list.length) break;
+  }
   list.sort((a, b) => score(b) - score(a));
-  res.json({ success: true, days, posts: list.slice(0, limit).map((p) => ({ post_id: p.id, by: p.username, kind: p.media_type || 'text', text: snip(p.text, 140), likes: num(p.likes), comments: num(p.comments), views: num(p.views), posted: p.created_at })) });
+  res.json({ success: true, days_searched: used, note: list.length ? (used > want ? 'Nothing recent, so older popular posts are shown.' : undefined) : 'There are no public posts yet.',
+    posts: list.slice(0, limit).map((p) => ({ post_id: p.id, by: p.username, kind: p.media_type || 'text', text: snip(p.text, 140), likes: num(p.likes), comments: num(p.comments), views: num(p.views), posted: p.created_at })) });
 }));
 
 router.get('/agent/user', agentAuth, wrap(async (req, res) => {
