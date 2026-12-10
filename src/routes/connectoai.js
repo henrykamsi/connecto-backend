@@ -534,6 +534,31 @@ router.post('/ai/confirm', auth, wrap(async (req, res) => {
   res.json({ success: false, error: 'UNKNOWN_ACTION' });
 }));
 
+
+/* search screen home: top people + most viewed + recent posts (always filled when there is anything public) */
+router.get('/ai/discover', auth, wrap(async (req, res) => {
+  await ensure();
+  const fol = '(SELECT COUNT(*) FROM follows f WHERE f.following_id=u.id)';
+  const ucols = `u.id, u.username, u.first_name, u.surname, u.profile_photo_media_id, u.is_verified, COALESCE(u.display_followers, ${fol}) AS followers`;
+  let celebs = await rows(`SELECT ${ucols} FROM users u WHERE u.is_verified=1 AND COALESCE(u.account_status,'active')='active' ORDER BY followers DESC, u.created_at ASC LIMIT 10`);
+  if (celebs.length < 6) {
+    const have = new Set(celebs.map((c) => c.id));
+    const more = await rows(`SELECT ${ucols} FROM users u WHERE COALESCE(u.account_status,'active')='active' ORDER BY followers DESC, u.created_at ASC LIMIT 12`);
+    for (const m of more) { if (!have.has(m.id) && celebs.length < 10) celebs.push(m); }
+  }
+  const pcols = `p.id, p.author_id, p.text, p.created_at, COALESCE(p.view_count,0) AS view_count, u.username, u.first_name, u.surname, u.is_verified AS author_verified,
+    (SELECT m.storage_key FROM media m WHERE m.post_id=p.id AND m.deleted_at IS NULL LIMIT 1) AS media_url,
+    (SELECT m.type FROM media m WHERE m.post_id=p.id AND m.deleted_at IS NULL LIMIT 1) AS media_type, ${stats}`;
+  const base = `FROM posts p JOIN users u ON u.id=p.author_id WHERE p.deleted_at IS NULL AND ${PUBLIC} AND COALESCE(u.account_status,'active')='active'`;
+  let viewed = [];
+  for (const days of [7, 30, 365, 100000]) {
+    viewed = await rows(`SELECT ${pcols} ${base} AND p.created_at >= $1 ORDER BY (COALESCE(p.view_count,0) + (SELECT COUNT(*) FROM post_views v WHERE v.post_id=p.id)) DESC, p.created_at DESC LIMIT 10`, [iso(Date.now() - days * DAY).slice(0, 19).replace('T', ' ')]);
+    if (viewed.length >= 3) break;
+  }
+  const recent = await rows(`SELECT ${pcols} ${base} ORDER BY p.created_at DESC LIMIT 10`);
+  res.json({ success: true, celebs, viewed, recent });
+}));
+
 const searchCache = new Map();
 router.post('/ai/search', auth, wrap(async (req, res) => {
   const C = await cfg();
