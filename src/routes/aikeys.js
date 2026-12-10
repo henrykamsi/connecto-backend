@@ -34,6 +34,7 @@ async function callGemini(key, model, prompt, opts) {
   const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent';
   const body = { contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { maxOutputTokens: opts.maxTokens || 20, temperature: opts.temperature == null ? 0.3 : opts.temperature } };
   if (opts.system) body.systemInstruction = { parts: [{ text: opts.system }] };
+  if (opts.search) body.tools = [{ google_search: {} }];
   let r, j = null, raw = '';
   try {
     r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body), signal: AbortSignal.timeout(25000) });
