@@ -1,6 +1,7 @@
 /* [SIGNUP-CFG] Admin switch for the sign-up email code + sign-up profile step.
  *   GET  /auth/signup/config            public  -> {email_verify:true|false}
  *   POST /auth/signup                   (gate) when the switch is ON the request must carry a valid verifyCode
+ *   GET  /me/category                   my category (used for the themed feed)
  *   POST /me/signup/profile {category, bio}   saves the category (and optional bio) picked during sign-up
  *   GET/POST /hq/signup-config          admin   -> read / change the switch */
 const express = require('express');
@@ -51,6 +52,13 @@ router.post('/auth/signup', async (req, res, next) => {
     };
     next();
   } catch (e) { console.error('[SIGNUP-CFG] gate:', e.message); res.status(500).json({ success: false, error: 'SERVER', message: 'Something went wrong. Please try again.' }); }
+});
+
+router.get('/me/category', auth, async (req, res) => {
+  try {
+    const r = await query('SELECT category FROM users WHERE id=$1', [req.userId]);
+    res.json({ success: true, category: (r.rows[0] && r.rows[0].category) || '' });
+  } catch (e) { res.json({ success: true, category: '' }); }
 });
 
 router.post('/me/signup/profile', auth, async (req, res) => {
