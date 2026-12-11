@@ -400,9 +400,14 @@
       view((j.items || []).length ? j.items.map(function (u) { return '<div class="row"><div class="name">' + esc(u.first_name || '') + ' ' + esc(u.surname || '') + ' <span class="tag">@' + esc(u.username || '') + '</span></div><div class="sub">' + esc(u.email || '') + ' · closed ' + when(u.deleted_at) + '</div><div class="acts"><button class="btn p s" data-act="u-restore" data-id="' + esc(u.id) + '">Restore</button><button class="btn d s" data-act="u-purge" data-id="' + esc(u.id) + '">Wipe for good</button></div></div>'; }).join('') : '<div class="row mut">No deleted accounts. When someone deletes their account from the app it is wiped immediately.</div>');
     }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
   }
+  function suRow(c) {
+    c = c || {};
+    return '<div class="row"><div class="rowtop" style="align-items:center;gap:12px"><div style="flex:1"><div class="name">Email code when people sign up <span class="tag ' + (c.email_verify ? 'g' : '') + '">' + (c.email_verify ? 'ON' : 'OFF') + '</span></div><div class="sub">On: new people must type the 6-digit code we email them (valid 10 minutes). Off: they sign up without a code.</div></div>' + sw(!!c.email_verify, 'su-tog', 'email_verify') + '</div></div>';
+  }
   function vSignups() {
-    hq('/signup-codes').then(function (j) {
-      var h = '<div class="row"><div class="name">' + j.waiting + ' waiting for a code to be typed</div><div class="sub">Codes last 10 minutes and work once. No account exists until the code is right.</div><div class="acts"><button class="btn s" data-act="sc-clear">Clear used and expired</button></div></div>';
+    Promise.all([hq('/signup-codes'), hq('/signup-config')]).then(function (rs) {
+      var j = rs[0]; window.__suC = rs[1];
+      var h = suRow(window.__suC) + '<div class="row"><div class="name">' + j.waiting + ' waiting for a code to be typed</div><div class="sub">Codes last 10 minutes and work once. No account exists until the code is right.</div><div class="acts"><button class="btn s" data-act="sc-clear">Clear used and expired</button></div></div>';
       h += (j.items || []).length ? j.items.map(function (x) { return '<div class="row"><div class="name">' + esc(x.email) + ' <span class="tag ' + (x.state === 'waiting' ? 'g' : x.state === 'used' ? '' : 'y') + '">' + x.state + '</span></div><div class="sub">sent ' + when(x.last_sent_at) + ' · ' + (x.tries || 0) + ' wrong tries</div></div>'; }).join('') : '<div class="row mut">No sign-ups in progress.</div>';
       view(h);
     }).catch(function (e) { view('<div class="bad">' + esc(e.message) + '</div>'); fail(e); });
@@ -928,6 +933,7 @@
     if (act === 'ag-edit') { return agForm(window.__agK[id]); }
     if (act === 'ag-del') { return confirmBox('Delete note', 'Remove this note?', 'Delete', function () { hq('/agent/knowledge/' + id, 'DELETE').then(function () { toast('Deleted'); closeSheet(); render(); }).catch(fail); }, true); }
     if (act === 'un-fix') { return hq('/usernames/fix', 'POST', {}).then(function (r) { toast('Renamed ' + r.renamed + ' account(s). Usernames are locked.'); render(); }).catch(fail); }
+    if (act === 'su-tog') { return hq('/signup-config', 'POST', { email_verify: !(window.__suC && window.__suC.email_verify) }).then(function () { toast('Saved'); render(); }).catch(fail); }
     if (act === 'sc-clear') { return hq('/signup-codes/clear', 'POST', {}).then(function () { toast('Cleared'); render(); }).catch(fail); }
     if (act === 'cm-toggle') { return hq('/chat-media').then(function (j) { return hq('/chat-media/config', 'POST', { enabled: j.config.enabled ? 0 : 1 }); }).then(function () { toast('Saved'); render(); }).catch(fail); }
     if (act === 'cm-config') { return hq('/chat-media').then(function (j) { var c = j.config; return form('Auto-delete chat files', 'Files older than this many days are deleted automatically. Use 0 to keep them.', [{ name: 'image_days', label: 'Photos (days)', value: String(c.image_days) }, { name: 'video_days', label: 'Videos (days)', value: String(c.video_days) }, { name: 'voice_days', label: 'Voice notes (days)', value: String(c.voice_days) }], 'Save', function (v) { hq('/chat-media/config', 'POST', { image_days: v.image_days, video_days: v.video_days, voice_days: v.voice_days }).then(function () { toast('Saved'); render(); }).catch(fail); }); }).catch(fail); }

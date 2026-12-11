@@ -182,4 +182,4 @@ router.get('/auth/signup/open', (req, res) => {
 <script>setTimeout(function(){location.href=${JSON.stringify(intent)};},300);</script></body></html>`);
 });
 
-module.exports = { router };
+module.exports = { router, checkCode, MSG };

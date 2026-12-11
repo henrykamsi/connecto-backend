@@ -770,6 +770,7 @@ try { require("./adminhq3").admin(router, { adminAuth, wrap, audit, forget }); }
 try { require("./agentapi").admin(router, { adminAuth, wrap, audit, forget }); } catch (e) { console.error("[AGENT] admin hook:", e.message); } /* [AGENT] admin */
 try { require("./aikeys").admin(router, { adminAuth, wrap, audit, forget }); } catch (e) { console.error("[AIKEYS] admin hook:", e.message); } /* [AIKEYS] admin */
 try { require("./connectoai").admin(router, { adminAuth, wrap, audit, forget }); } catch (e) { console.error("[CONNECTO-AI] admin hook:", e.message); } /* [CONNECTO-AI] admin */
+try { require("./signupcfg").admin(router, { adminAuth, wrap, audit, forget }); } catch (e) { console.error("[SIGNUP-CFG] admin hook:", e.message); }
 try { require("./creator").admin(router, { adminAuth, wrap, audit }); } catch (e) { console.error("[CREATOR] admin hook:", e.message); }
 if (sec) { sec.setChangeHook((uid) => forget(uid)); router.use("/", sec.router); }
 
