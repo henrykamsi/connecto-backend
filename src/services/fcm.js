@@ -92,7 +92,7 @@ async function sendToUser(userId, notification, data = {}) {
 
     const strData = Object.fromEntries(Object.entries(data).map(([k, v]) => [k, String(v)]));
     // security alerts are sent as data-only so the app can show "It was me / It wasn't me" buttons even when closed
-    const dataOnly = data && data.type === 'SYSTEM_DEVICE_LOGIN';
+    const dataOnly = true; /* data-only: the app shows it with Connecto's own channel + sound */
     const msg = dataOnly
       ? { tokens, android: { priority: 'high' }, data: { ...strData, title: String((notification && notification.title) || ''), body: String((notification && notification.body) || '') } }
       : { tokens, notification, data: strData, android: { priority: 'high', notification: { sound: 'default' } } };

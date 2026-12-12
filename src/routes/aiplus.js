@@ -429,15 +429,25 @@ router.post('/ai/drops', auth, wrap(async (req, res) => {
   const slot = s(b.slot, 2).toUpperCase(); if (!SLOTS.includes(slot)) return res.json({ success: false, message: 'Choose a slot from A to E.' });
   const type = String(b.media_type || '').toLowerCase().startsWith('video') ? 'video' : 'image';
   if (type === 'video' ? !sw.video : !sw.image) return res.json({ success: false, error: 'OFF', message: (type === 'video' ? 'Video' : 'Image') + ' drops are switched off right now.' });
-  const key = s(b.storage_key || b.key, 400); if (!key || !key.startsWith('users/' + req.userId + '/')) return res.json({ success: false, message: 'Upload the file first.' });
+  let key = s(b.storage_key || b.key, 400), mtype = type;
+  if (b.media_id) {
+    const mid = s(b.media_id, 80);
+    const m = await one('SELECT owner_id, type, storage_key FROM media WHERE id=$1', [mid]);
+    if (!m || String(m.owner_id) !== req.userId) return res.json({ success: false, message: 'Upload the file first.' });
+    key = m.storage_key; mtype = String(m.type || '').toLowerCase().startsWith('video') ? 'video' : 'image';
+    if (mtype === 'video' ? !sw.video : !sw.image) return res.json({ success: false, error: 'OFF', message: (mtype === 'video' ? 'Video' : 'Image') + ' drops are switched off right now.' });
+    await run("UPDATE media SET processing_status='held' WHERE id=$1", [mid]);
+  }
+  if (!key || !key.startsWith('users/' + req.userId + '/')) return res.json({ success: false, message: 'Upload the file first.' });
   const title = s(b.title, 100), description = s(b.description, 1000);
   if (!title) return res.json({ success: false, message: 'Please add a title.' });
   const ex = await one('SELECT status FROM ai_cora_drops WHERE user_id=$1 AND slot=$2', [req.userId, slot]);
   if (ex && ex.status !== 'hidden') return res.json({ success: false, message: 'Slot ' + slot + ' is already live. Delete it first.' });
   await run("INSERT INTO ai_cora_drops (id,user_id,slot,title,description,storage_key,media_type,status,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,'hidden',$8) ON CONFLICT(user_id,slot) DO UPDATE SET title=excluded.title, description=excluded.description, storage_key=excluded.storage_key, media_type=excluded.media_type, status='hidden', post_id=NULL, story_id=NULL, created_at=excluded.created_at",
-    [crypto.randomUUID(), req.userId, slot, title, description, key, type, iso()]);
+    [crypto.randomUUID(), req.userId, slot, title, description, key, mtype, iso()]);
   res.json({ success: true, message: 'Cora Drop ' + slot + ' is saved and hidden. Tell me "upload my Cora Drop ' + slot + ' now" when you are ready.' });
 }));
+router.post('/ai/drops/delete', auth, wrap(async (req, res) => { const r = await publishDrop(req.userId, s(req.body && req.body.slot, 2).toUpperCase(), 'delete'); res.json({ success: r.ok, message: r.text }); }));
 router.delete('/ai/drops/:slot', auth, wrap(async (req, res) => { const r = await publishDrop(req.userId, s(req.params.slot, 2).toUpperCase(), 'delete'); res.json({ success: r.ok, message: r.text }); }));
 router.post('/ai/drops/publish', auth, wrap(async (req, res) => {
   const mode = ['post', 'story', 'both'].includes(req.body && req.body.mode) ? req.body.mode : 'post';
