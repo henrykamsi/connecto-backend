@@ -46,7 +46,7 @@ function translateArgs(sql, params) {
     if (value === undefined || value === null) {
       args[key] = { type: "null" };
     } else if (typeof value === "number") {
-      args[key] = { type: Number.isInteger(value) ? "integer" : "float", value: String(value) };
+      args[key] = Number.isInteger(value) ? { type: "integer", value: String(value) } : (Number.isFinite(value) ? { type: "float", value: value } : { type: "null" }); /* floats must be JSON numbers for Turso */
     } else if (typeof value === "boolean") {
       args[key] = { type: "integer", value: value ? "1" : "0" };
     } else if (value instanceof Uint8Array) {
