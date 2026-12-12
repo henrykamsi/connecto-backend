@@ -486,7 +486,10 @@
         swRow(c, 'search_enabled', 'AI card in search', 'The answer box that appears above search results now and then.') +
         swRow(c, 'scan_enabled', 'Profile scanner', 'Settings > Account > Scan my profile.') +
         swRow(c, 'summary_enabled', 'AI summaries', 'Summarize this user and summarize this post buttons.') +
-        swRow(c, 'show_standing', 'Show account standing in user summaries', 'Says if a user is in good standing. Never shows the details of violations.');
+        swRow(c, 'show_standing', 'Show account standing in user summaries', 'Says if a user is in good standing. Never shows the details of violations.') +
+        '<h2>Cora Drop</h2>' + swRow(c, 'cora_drop_enabled', 'Cora Drop (whole feature)', 'Off: nobody can add or publish Cora Drops.') +
+        swRow(c, 'cora_drop_image_enabled', 'Image drops', 'Users can drop photos.') +
+        swRow(c, 'cora_drop_video_enabled', 'Video drops', 'Users can drop videos.');
       h += '<h2>How it behaves</h2><div class="row"><div class="sub">Name: <b>' + esc(c.name) + '</b> · Free tokens per user: <b>' + n(c.default_tokens) + '</b> · Daily refill: <b>' + (c.refill_daily ? 'on' : 'off') + '</b><br>Search card: <b>' + esc(c.search_mode) + '</b> · first search shows it: <b>' + (c.search_first ? 'yes' : 'no') + '</b> · then skips <b>' + c.search_skip_min + ' to ' + c.search_skip_max + '</b> searches<br>Profile scan: <b>' + c.scan_limit + '</b> every <b>' + c.scan_window_days + '</b> days</div>' +
         '<div class="acts"><button class="btn p s" data-act="aic-edit">Change these</button>' + sw(!!c.refill_daily, 'aic-tog', 'refill_daily') + '<span class="sub" style="align-self:center">daily token refill</span></div></div>';
       h += '<h2>Tokens</h2><div class="row"><div class="sub">Each question costs 1 token or more: short questions cost 1, long or complicated ones cost up to 8. When a user reaches 0 they see the faded logo and "unavailable".</div><div class="acts"><button class="btn p s" data-act="aic-give">Give tokens to one user</button><button class="btn s" data-act="aic-giveall">Give tokens to everyone</button></div></div>';

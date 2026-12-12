@@ -48,7 +48,7 @@ function ensure() {
   return ready;
 }
 const DEF = { enabled: 1, name: 'Cora', chat_enabled: 1, search_enabled: 1, scan_enabled: 1, summary_enabled: 1, default_tokens: 100, refill_daily: 0,
-  search_mode: 'smart', search_first: 1, search_skip_min: 2, search_skip_max: 3, scan_limit: 2, scan_window_days: 3, show_standing: 1, scan_use_ai: 0, summary_use_ai: 1, offline_note: 'Currently unavailable' };
+  search_mode: 'smart', search_first: 1, search_skip_min: 2, search_skip_max: 3, scan_limit: 2, scan_window_days: 3, show_standing: 1, scan_use_ai: 0, summary_use_ai: 1, offline_note: 'Currently unavailable', cora_drop_enabled: 1, cora_drop_image_enabled: 1, cora_drop_video_enabled: 1 };
 async function cfg() {
   await ensure();
   const o = Object.assign({}, DEF);
@@ -677,7 +677,7 @@ function admin(r, d) {
   }));
   r.post('/hq/ai/settings', adminAuth, w(async (req, res) => {
     await ensure(); const b = req.body || {}, done = {};
-    const BOOL = ['enabled', 'chat_enabled', 'search_enabled', 'scan_enabled', 'summary_enabled', 'refill_daily', 'search_first', 'show_standing', 'scan_use_ai', 'summary_use_ai'];
+    const BOOL = ['enabled', 'chat_enabled', 'search_enabled', 'scan_enabled', 'summary_enabled', 'refill_daily', 'search_first', 'show_standing', 'scan_use_ai', 'summary_use_ai', 'cora_drop_enabled', 'cora_drop_image_enabled', 'cora_drop_video_enabled'];
     const RANGE = { default_tokens: [0, 100000], search_skip_min: [0, 60], search_skip_max: [0, 60], scan_limit: [0, 50], scan_window_days: [1, 60] };
     for (const k of Object.keys(DEF)) {
       if (b[k] === undefined) continue;

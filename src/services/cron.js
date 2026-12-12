@@ -7,7 +7,7 @@ function startCronJobs() {
   setInterval(async () => {
     try {
       // 1. Publish Scheduled Posts
-      const scheduled = await query("SELECT id FROM posts WHERE status='scheduled' AND scheduled_at <= CURRENT_TIMESTAMP");
+      const scheduled = await query("SELECT id FROM posts WHERE status='scheduled' AND 1=0 AND scheduled_at <= CURRENT_TIMESTAMP");
       for (const post of scheduled.rows) {
         await run("UPDATE posts SET status='published' WHERE id=$1", [post.id]);
         console.log("[CRON] Published scheduled post:", post.id);

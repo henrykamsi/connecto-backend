@@ -95,8 +95,9 @@ async function sendToUser(userId, notification, data = {}) {
     const dataOnly = data && data.type === 'SYSTEM_DEVICE_LOGIN';
     const msg = dataOnly
       ? { tokens, android: { priority: 'high' }, data: { ...strData, title: String((notification && notification.title) || ''), body: String((notification && notification.body) || '') } }
-      : { tokens, notification, data: strData };
+      : { tokens, notification, data: strData, android: { priority: 'high', notification: { sound: 'default' } } };
     const response = await getMessaging().sendEachForMulticast(msg);
+    try { console.log('[FCM] user', userId, 'sent', response.successCount, 'failed', response.failureCount, (response.responses || []).filter((x) => !x.success).map((x) => x.error && x.error.code).join(',')); } catch (e) { /* log only */ }
 
     return {
       sent: true,
