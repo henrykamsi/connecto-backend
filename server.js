@@ -346,6 +346,8 @@ app.use("/api/v1", require("./src/routes/phase2").router);
 /* [CONNECTO-AI] */
 try { app.use("/api/v1", require("./src/routes/aiplus").router); } catch (e) { console.error("[AI-PLUS] mount failed:", e.message); }
 try { app.use("/api/v1", require("./src/routes/connectoai").router); } catch (e) { console.error("[CONNECTO-AI] mount failed:", e.message); }
+/* [VIDEO-CALL] */
+try { app.use("/api/v1/vc", require("./src/routes/videocall").router); } catch (e) { console.error("[VIDEO-CALL] mount failed:", e.message); }
 /* [AGENT-API] */
 try { app.use("/api/v1", require("./src/routes/agentapi").router); } catch (e) { console.error("[AGENT-API] mount failed:", e.message); }
 /* [HQ3] */
