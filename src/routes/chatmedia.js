@@ -232,7 +232,7 @@ router.post('/send', authUser, async (req, res) => {
     let dur = Math.max(0, Math.min(Number(req.body.durationMs) || 0, L.maxMs || 0));
     const caption = s(req.body.caption, 500).trim();
     const id = uuidv4();
-    const base = (process.env.PUBLIC_BASE_URL || (req.protocol + '://' + req.get('host'))).replace(/\/+$/, '');
+    const base = (process.env.PUBLIC_BASE_URL || (((/^(localhost|127\.)/.test(String(req.get('host')||''))) ? req.protocol : 'https') + '://' + req.get('host'))).replace(/\/+$/, ''); /* [HTTPS-FIX] */
     const url = base + '/api/v1/chat/live/media/file/' + id + (dur ? '?d=' + dur : '');
     const body = caption || L.body;
     const nowIso = iso();
@@ -447,5 +447,10 @@ function admin(r, { adminAuth, wrap, audit }) {
     res.json({ success: true, config: await cfgGet() });
   }));
 }
+
+/* [HTTPS-FIX] old chat file links saved as http:// become https:// (the app blocks plain http) */
+setTimeout(function () {
+  run("UPDATE messages SET media_url = 'https://' || substr(media_url, 8) WHERE media_url LIKE 'http://%'", []).then(function (r) { if (r && r.rowsAffected) console.log('[HTTPS-FIX] fixed ' + r.rowsAffected + ' old chat links'); }).catch(function (e) { console.error('[HTTPS-FIX]', e.message); });
+}, 8000);
 
 module.exports = { router, admin, clearKind, LIMITS, _H: H };
