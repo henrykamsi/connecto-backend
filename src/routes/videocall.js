@@ -160,11 +160,11 @@ function uidFor(userId) {
 }
 async function userCard(id) {
   try {
-    const r = await query('SELECT id, username, first_name, surname, profile_photo_url FROM users WHERE id=$1 LIMIT 1', [id]);
+    const r = await query('SELECT * FROM users WHERE id=$1 LIMIT 1', [id]);
     if (!r.rows.length) return null;
     const u = r.rows[0];
     return { id: String(u.id), username: u.username || '', name: [u.first_name, u.surname].filter(Boolean).join(' ') || u.username || 'Someone', photo: u.profile_photo_url || '' };
-  } catch (_) { return null; }
+  } catch (e) { console.error('[VIDEO-CALL] userCard:', e.message); return null; }
 }
 async function followers(userId) {
   try { return Number((await query('SELECT COUNT(*) AS n FROM follows WHERE following_id=$1', [userId])).rows[0].n || 0); } catch (_) { return 0; }
