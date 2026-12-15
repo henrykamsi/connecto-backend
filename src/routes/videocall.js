@@ -310,6 +310,9 @@ async function finalize(call, reason) {
   return true;
 }
 
+/* [RINGING] the receiver's phone tells the server it is really ringing, so the caller can show "Ringing" */
+const ringingSeen = new Map();
+
 /* ------------------------------------------------------------------ app routes */
 router.get('/config', authUser, async (req, res) => {
   try {
@@ -455,6 +458,19 @@ router.post('/:id/token', authUser, async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, error: 'SERVER_ERROR' }); }
 });
 
+router.post('/:id/ringing', authUser, async (req, res) => {
+  try {
+    const call = await loadCall(s(req.params.id, 80));
+    if (!call || call.status !== 'ringing' || String(call.caller_id) === req.userId) return res.json({ success: true });
+    const mine = (await parts(call.id)).find((p) => String(p.user_id) === req.userId);
+    if (!mine) return res.json({ success: true });
+    const now = Date.now(); for (const [k, v] of ringingSeen) if (now - v > 600000) ringingSeen.delete(k);
+    ringingSeen.set(call.id, now);
+    live(String(call.caller_id), { type: 'VC_RINGING', callId: call.id });
+    res.json({ success: true });
+  } catch (e) { res.status(500).json({ success: false, error: 'SERVER_ERROR' }); }
+});
+
 router.get('/:id/status', authUser, async (req, res) => {
   try {
     const call = await loadCall(s(req.params.id, 80));
@@ -462,7 +478,7 @@ router.get('/:id/status', authUser, async (req, res) => {
     const all = await parts(call.id);
     if (!all.some((p) => String(p.user_id) === req.userId)) return fail(res, 403, 'NOT_YOURS', 'Not your call.');
     const left = call.accepted_at ? Math.max(0, Math.floor(Number(call.max_seconds) - (Date.now() - new Date(call.accepted_at).getTime()) / 1000)) : Number(call.max_seconds);
-    res.json({ success: true, status: call.status, reason: call.end_reason || '', secondsLeft: left,
+    res.json({ success: true, status: call.status, reason: call.end_reason || '', ringing: ringingSeen.has(call.id), secondsLeft: left,
       people: all.map((p) => ({ userId: String(p.user_id), uid: Number(p.uid), status: p.status })) });
   } catch (e) { res.status(500).json({ success: false, error: 'SERVER_ERROR' }); }
 });
