@@ -327,6 +327,8 @@ app.use(express.json({ limit: "10mb" }));
 app.use(require("./src/routes/insights").tracker);
 /* [HQ-GUARD] makes blocks, suspensions, restrictions, maintenance and forced logout real */
 app.use(require("./src/routes/adminhub").guard);
+/* [REPORTS-FIX] */
+try { app.use("/api/v1", require("./src/routes/reportsfix").router); } catch (e) { console.error("[REPORTS-FIX] mount failed:", e.message); }
 /* [SIGNUP-CFG] */
 try { app.use("/api/v1", require("./src/routes/signupcfg").router); } catch (e) { console.error("[SIGNUP-CFG] mount failed:", e.message); }
 /* [RECOVERY-ROUTES] find account, recovery without email, sign-up wizard, birthdays */
