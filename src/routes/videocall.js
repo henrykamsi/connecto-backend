@@ -100,7 +100,47 @@ async function getCreds() {
   const raw = await cfgRaw();
   const appId = String(raw.app_id || process.env.AGORA_APP_ID || '').trim();
   const cert = (raw.cert_enc ? dec(raw.cert_enc) : '') || String(process.env.AGORA_APP_CERTIFICATE || '').trim();
-  return { appId, cert, fromDashboard: !!raw.cert_enc };
+  const lk = { url: String(raw.lk_url || '').trim(), key: String(raw.lk_key || '').trim(), secret: raw.lk_secret_enc ? dec(raw.lk_secret_enc) : '' };
+  return { appId, cert, fromDashboard: !!raw.cert_enc, provider: raw.provider === 'livekit' ? 'livekit' : 'agora', lk };
+}
+
+/* [LIVEKIT] calls can run on Agora (default) or LiveKit. The LiveKit secret stays on the server. */
+const lkHost = (u) => String(u || '').replace(/^wss?:\/\//i, '').replace(/\/+$/, '');
+function lkJwt(lk, grant, seconds, identity) {
+  return jwt.sign({ video: grant, name: String(identity) }, lk.secret, { algorithm: 'HS256', issuer: lk.key, subject: String(identity), expiresIn: Math.max(60, Math.floor(seconds)) });
+}
+function lkCall(lk, method, body, grant) {
+  return new Promise((resolve) => {
+    const https = require('https');
+    const data = JSON.stringify(body || {});
+    const rq = https.request({ host: lkHost(lk.url), path: '/twirp/livekit.RoomService/' + method, method: 'POST', timeout: 10000,
+      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data), Authorization: 'Bearer ' + lkJwt(lk, grant, 60, 'server') } },
+      (r) => { let b = ''; r.on('data', (d) => (b += d)); r.on('end', () => resolve({ status: r.statusCode, body: b })); });
+    rq.on('error', (e) => resolve({ status: 0, body: e.message }));
+    rq.on('timeout', () => { rq.destroy(); resolve({ status: 0, body: 'timeout' }); });
+    rq.write(data); rq.end();
+  });
+}
+function credsOk(cr) { return cr.provider === 'livekit' ? !!(cr.lk && cr.lk.url && cr.lk.key && cr.lk.secret) : !!(cr.appId && cr.cert); }
+function access(cr, channel, uid, userId, seconds) {
+  if (cr.provider === 'livekit') {
+    return { provider: 'livekit', url: cr.lk.url, appId: '', token: lkJwt(cr.lk, { roomJoin: true, room: channel, canPublish: true, canSubscribe: true, canPublishData: true }, seconds, userId) };
+  }
+  return { provider: 'agora', url: '', appId: cr.appId, token: makeToken(cr.appId, cr.cert, channel, uid, seconds) };
+}
+function lkEndRoom(cr, room) {
+  if (cr.provider === 'livekit' && credsOk(cr)) lkCall(cr.lk, 'DeleteRoom', { room }, { roomCreate: true, roomAdmin: true, room }).catch(() => { });
+}
+async function lkTest(cr) {
+  const lk = cr.lk;
+  if (!/^wss:\/\/[a-z0-9.-]+$/i.test(lk.url || '')) return { success: true, ok: false, message: 'The LiveKit URL must look like wss://your-project.livekit.cloud' };
+  if (!lk.key) return { success: true, ok: false, message: 'The LiveKit API key is missing.' };
+  if (!lk.secret) return { success: true, ok: false, message: 'The LiveKit API secret is missing. Type it and press Save.' };
+  const r = await lkCall(lk, 'ListRooms', {}, { roomList: true });
+  if (r.status === 200) return { success: true, ok: true, message: 'LiveKit accepted your keys and answered. Calls can use LiveKit.' };
+  if (r.status === 401 || r.status === 403) return { success: true, ok: false, message: 'LiveKit refused the keys (key or secret is wrong). Copy them again from LiveKit.' };
+  if (r.status === 0) return { success: true, ok: false, message: 'Could not reach LiveKit (' + r.body + '). Check the URL.' };
+  return { success: true, ok: false, message: 'LiveKit answered with code ' + r.status + '.' };
 }
 
 /* ------------------------------------------------------------------ Agora token (version 007) */
@@ -260,6 +300,7 @@ async function finalize(call, reason) {
   const r = await run("UPDATE vc_calls SET status=$1, ended_at=$2, seconds=$3, end_reason=$4 WHERE id=$5 AND status IN ('ringing','active')", [status, now, seconds, reason, call.id]);
   const changed = r && (r.rowsAffected !== undefined ? r.rowsAffected : r.changes !== undefined ? r.changes : 1);
   if (!changed) return false;
+  try { lkEndRoom(await getCreds(), call.channel); } catch (_) { }
   await run("UPDATE vc_part SET status=CASE WHEN status='joined' THEN 'left' ELSE 'missed' END, left_at=$1 WHERE call_id=$2 AND status IN ('ringing','joined')", [now, call.id]);
   const all = await parts(call.id);
   for (const p of all) {
@@ -280,7 +321,7 @@ router.get('/config', authUser, async (req, res) => {
     else if (my < L.minFollowers) { can = false; reason = 'You need at least ' + L.minFollowers + ' followers to make video calls. You have ' + my + '.'; }
     else if (L.callsLeft === 0) { can = false; reason = 'You used all your video calls for now. They renew on ' + renewText(L.renewsAt) + '.'; }
     else if (L.secondsLeftInPeriod === 0) { can = false; reason = 'You used all your video call minutes for now. They renew on ' + renewText(L.renewsAt) + '.'; }
-    res.json({ success: true, enabled: !!c.enabled, canCall: can, reason, appId: c.app_id, ringSeconds: c.ring_seconds,
+    res.json({ success: true, enabled: !!c.enabled, canCall: can, reason, appId: c.app_id, provider: (await getCreds()).provider, ringSeconds: c.ring_seconds,
       maxCallMinutes: Math.floor(L.perCallSeconds / 60), minFollowers: L.minFollowers, myFollowers: my,
       usage: { usedMinutes: L.usedMinutes, usedCalls: L.usedCalls, maxMinutes: L.maxMinutes, maxCalls: L.maxCalls, renewsAt: L.renewsAt } });
   } catch (e) { console.error('[VC config]', e.message); res.status(500).json({ success: false, error: 'SERVER_ERROR' }); }
@@ -292,8 +333,8 @@ router.post('/start', authUser, async (req, res) => {
     if (!receiverId || receiverId === me) return fail(res, 400, 'BAD_REQUEST', 'Choose someone to call.');
     const c = await cfgGet();
     if (!c.enabled) return fail(res, 403, 'CALLS_OFF', 'Video calls are switched off right now.');
-    const { appId, cert } = await getCreds();
-    if (!appId || !cert) return fail(res, 503, 'NOT_READY', 'Video calls are not set up yet.');
+    const cr = await getCreds();
+    if (!credsOk(cr)) return fail(res, 503, 'NOT_READY', 'Video calls are not set up yet.');
     const L = await limitsFor(me, c);
     if (L.blocked) return fail(res, 403, 'CALLS_BLOCKED', 'Video calls are not available on your account.');
     const my = await followers(me);
@@ -326,9 +367,10 @@ router.post('/start', authUser, async (req, res) => {
     live(receiverId, ring);
     push(receiverId, ring, (c.ring_seconds + 5) * 1000);
 
-    console.log('[VC-LOG] start: appId sent to phone = ' + String(appId).slice(0,4) + '...' + String(appId).slice(-4) + ' (' + String(appId).length + ' chars), certificate length ' + String(cert).length);
-    const token = makeToken(appId, cert, channel, myUid, c.ring_seconds + L.perCallSeconds + 60);
-    res.status(201).json({ success: true, call: { id, channel, uid: myUid, token, appId, type, maxSeconds: L.perCallSeconds, ringSeconds: c.ring_seconds }, receiver: other });
+    const acc = access(cr, channel, myUid, me, c.ring_seconds + L.perCallSeconds + 60);
+    const token = acc.token;
+    console.log('[VC-LOG] start provider=' + acc.provider + (acc.provider === 'agora' ? ' appId=' + String(acc.appId).slice(0, 4) + '...' + String(acc.appId).slice(-4) : ' url=' + acc.url));
+    res.status(201).json({ success: true, call: { id, channel, uid: myUid, token, appId: acc.appId, provider: acc.provider, url: acc.url, type, maxSeconds: L.perCallSeconds, ringSeconds: c.ring_seconds }, receiver: other });
   } catch (e) { console.error('[VC start]', e.message); res.status(500).json({ success: false, error: 'SERVER_ERROR', message: 'Could not start the call.' }); }
 });
 
@@ -339,16 +381,17 @@ router.post('/:id/accept', authUser, async (req, res) => {
     if (!['ringing', 'active'].includes(call.status)) return fail(res, 410, 'CALL_ENDED', 'This call has ended.');
     const p = (await query('SELECT * FROM vc_part WHERE call_id=$1 AND user_id=$2', [call.id, req.userId])).rows[0];
     if (!p) return fail(res, 403, 'NOT_INVITED', 'This call is not for you.');
-    const { appId, cert } = await getCreds();
-    if (!appId || !cert) return fail(res, 503, 'NOT_READY', 'Video calls are not set up yet.');
+    const cr = await getCreds();
+    if (!credsOk(cr)) return fail(res, 503, 'NOT_READY', 'Video calls are not set up yet.');
     const now = iso();
     if (call.status === 'ringing') await run("UPDATE vc_calls SET status='active', accepted_at=$1 WHERE id=$2 AND status='ringing'", [now, call.id]);
     await run("UPDATE vc_part SET status='joined', joined_at=$1 WHERE call_id=$2 AND user_id=$3", [now, call.id, req.userId]);
     const fresh = await loadCall(call.id);
     const left = Math.max(60, Math.floor(Number(fresh.max_seconds) - (Date.now() - new Date(fresh.accepted_at || now).getTime()) / 1000));
-    const token = makeToken(appId, cert, call.channel, Number(p.uid), left + 30);
+    const acc = access(cr, call.channel, Number(p.uid), req.userId, left + 30);
+    const token = acc.token;
     for (const o of await parts(call.id)) if (String(o.user_id) !== req.userId) live(String(o.user_id), { type: 'VC_ACCEPTED', callId: call.id, userId: req.userId });
-    res.json({ success: true, call: { id: call.id, channel: call.channel, uid: Number(p.uid), token, appId, type: call.call_type, maxSeconds: left } });
+    res.json({ success: true, call: { id: call.id, channel: call.channel, uid: Number(p.uid), token, appId: acc.appId, provider: acc.provider, url: acc.url, type: call.call_type, maxSeconds: left } });
   } catch (e) { console.error('[VC accept]', e.message); res.status(500).json({ success: false, error: 'SERVER_ERROR' }); }
 });
 
@@ -407,8 +450,8 @@ router.post('/:id/token', authUser, async (req, res) => {
     if (!p) return fail(res, 403, 'NOT_IN_CALL', 'Not in this call.');
     const left = Math.floor(Number(call.max_seconds) - (Date.now() - new Date(call.accepted_at).getTime()) / 1000);
     if (left < 20) return fail(res, 410, 'TIME_UP', 'Time is up.');
-    const { appId, cert } = await getCreds();
-    res.json({ success: true, token: makeToken(appId, cert, call.channel, Number(p.uid), left + 30) });
+    const cr = await getCreds();
+    res.json({ success: true, token: access(cr, call.channel, Number(p.uid), req.userId, left + 30).token });
   } catch (e) { res.status(500).json({ success: false, error: 'SERVER_ERROR' }); }
 });
 
@@ -457,7 +500,7 @@ function admin(r, { adminAuth, wrap, audit }) {
       recent = (await query(`SELECT c.id, c.call_type, c.status, c.seconds, c.created_at, c.end_reason, u.username AS caller
         FROM vc_calls c LEFT JOIN users u ON u.id = c.caller_id ORDER BY c.created_at DESC LIMIT 15`)).rows;
     } catch (_) { }
-    return { config: c, credentials: { appId: creds.appId, hasCertificate: !!creds.cert, certTail: creds.cert ? creds.cert.slice(-4) : '', source: creds.fromDashboard ? 'dashboard' : (creds.cert ? 'server settings (old)' : 'none') },
+    return { config: c, credentials: { provider: creds.provider, lkUrl: creds.lk.url, lkKey: creds.lk.key, lkHasSecret: !!creds.lk.secret, appId: creds.appId, hasCertificate: !!creds.cert, certTail: creds.cert ? creds.cert.slice(-4) : '', source: creds.fromDashboard ? 'dashboard' : (creds.cert ? 'server settings (old)' : 'none') },
       stats: { callsToday: Number(today.n || 0), callsMonth: Number(month.n || 0), minutesMonth: Math.floor(Number(month.sec || 0) / 60), activeNow: Number(active.n || 0) },
       recent, renewsAt: windowOf(c, Date.now()).next.toISOString() };
   }
@@ -486,9 +529,27 @@ function admin(r, { adminAuth, wrap, audit }) {
     res.json({ success: true, ...(await summary()) });
   }));
 
+  /* [LIVEKIT] keys and provider switch */
+  r.post('/hq/video-call/livekit', adminAuth, wrap(async (req, res) => {
+    let url = s(req.body.lk_url, 200).trim().replace(/\/+$/, ''); const key = s(req.body.lk_key, 80).trim(); const secret = s(req.body.lk_secret, 200).trim();
+    if (url) { if (!/^wss:\/\/[a-z0-9.-]+$/i.test(url)) return res.status(400).json({ success: false, error: 'The URL must look like wss://your-project.livekit.cloud' }); await cfgSet('lk_url', url); }
+    if (key) { if (!/^[A-Za-z0-9_-]{3,80}$/.test(key)) return res.status(400).json({ success: false, error: 'The API key has letters and numbers only.' }); await cfgSet('lk_key', key); }
+    if (secret) { if (!/^[A-Za-z0-9_+\/=-]{20,200}$/.test(secret)) return res.status(400).json({ success: false, error: 'The API secret looks wrong. Copy it again from LiveKit.' }); await cfgSet('lk_secret_enc', enc(secret)); }
+    await audit(req, 'VIDEO_CALL_LIVEKIT', 'video_call', 'livekit', { url: !!url, key: !!key, secret: !!secret }, 'config');
+    res.json({ success: true, ...(await summary()) });
+  }));
+  r.post('/hq/video-call/provider', adminAuth, wrap(async (req, res) => {
+    const p = req.body.provider === 'livekit' ? 'livekit' : 'agora';
+    await cfgSet('provider', p);
+    await audit(req, 'VIDEO_CALL_PROVIDER', 'video_call', 'provider', { provider: p }, 'config');
+    res.json({ success: true, ...(await summary()) });
+  }));
+
   /* checks what can be checked without a real call: format, token creation, and (when installed) Agora's own library */
   r.post('/hq/video-call/test', adminAuth, wrap(async (req, res) => {
-    const { appId, cert } = await getCreds(); const lines = [];
+    const cr0 = await getCreds();
+    if (cr0.provider === 'livekit') return res.json(await lkTest(cr0));
+    const { appId, cert } = cr0; const lines = [];
     if (!/^[0-9a-f]{32}$/i.test(appId)) return res.json({ success: true, ok: false, message: 'The App ID is missing or not 32 letters and numbers.' });
     lines.push('App ID looks right');
     if (!cert) return res.json({ success: true, ok: false, message: 'No Certificate saved yet. Type it above and press Save.' });
