@@ -326,6 +326,7 @@ router.post('/start', authUser, async (req, res) => {
     live(receiverId, ring);
     push(receiverId, ring, (c.ring_seconds + 5) * 1000);
 
+    console.log('[VC-LOG] start: appId sent to phone = ' + String(appId).slice(0,4) + '...' + String(appId).slice(-4) + ' (' + String(appId).length + ' chars), certificate length ' + String(cert).length);
     const token = makeToken(appId, cert, channel, myUid, c.ring_seconds + L.perCallSeconds + 60);
     res.status(201).json({ success: true, call: { id, channel, uid: myUid, token, appId, type, maxSeconds: L.perCallSeconds, ringSeconds: c.ring_seconds }, receiver: other });
   } catch (e) { console.error('[VC start]', e.message); res.status(500).json({ success: false, error: 'SERVER_ERROR', message: 'Could not start the call.' }); }
