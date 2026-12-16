@@ -45,6 +45,22 @@ function ensureTables() {
     await run(`CREATE TABLE IF NOT EXISTS vc_user (
       user_id TEXT PRIMARY KEY, blocked INTEGER DEFAULT 0, min_followers INTEGER DEFAULT -1, max_call_minutes INTEGER DEFAULT -1,
       period_max_calls INTEGER DEFAULT -1, period_max_minutes INTEGER DEFAULT -1, updated_at TEXT)`);
+    /* [LK-MULTI] many LiveKit accounts */
+    await run('CREATE TABLE IF NOT EXISTS vc_lk (id TEXT PRIMARY KEY, label TEXT, url TEXT, key TEXT, secret_enc TEXT, monthly_limit INTEGER DEFAULT 5000, enabled INTEGER DEFAULT 1, used_minutes INTEGER DEFAULT 0, period TEXT, last_used_at TEXT, last_test_at TEXT, last_ok INTEGER, last_error TEXT, position INTEGER DEFAULT 0)');
+    try { await run('ALTER TABLE vc_calls ADD COLUMN lk_acct TEXT'); } catch (_) { }
+    try {
+      const n = Number((await query('SELECT COUNT(*) AS n FROM vc_lk')).rows[0].n || 0);
+      if (n === 0) {
+        const o = {}; for (const x of (await query('SELECT k, v FROM vc_cfg')).rows) o[x.k] = x.v;
+        if (o.lk_url && o.lk_key && o.lk_secret_enc) {
+          const mon = new Date(); const first = new Date(Date.UTC(mon.getUTCFullYear(), mon.getUTCMonth(), 1)).toISOString();
+          let used = 0;
+          try { used = Math.ceil(Number((await query("SELECT COALESCE(SUM(seconds),0) AS s FROM vc_calls WHERE accepted_at IS NOT NULL AND created_at >= $1", [first])).rows[0].s || 0) / 60) * 2; } catch (_) { }
+          await run('INSERT INTO vc_lk (id, label, url, key, secret_enc, monthly_limit, enabled, used_minutes, period, position) VALUES ($1,$2,$3,$4,$5,$6,1,$7,$8,1)',
+            [uuidv4(), 'Account 1', o.lk_url, o.lk_key, o.lk_secret_enc, 5000, used, new Date().toISOString().slice(0, 7)]);
+        }
+      }
+    } catch (e) { console.error('[LK-MULTI] migrate:', e.message); }
   })().catch((e) => { ready = null; console.error('[VC] tables:', e.message); throw e; });
   return ready;
 }
@@ -141,6 +157,70 @@ async function lkTest(cr) {
   if (r.status === 401 || r.status === 403) return { success: true, ok: false, message: 'LiveKit refused the keys (key or secret is wrong). Copy them again from LiveKit.' };
   if (r.status === 0) return { success: true, ok: false, message: 'Could not reach LiveKit (' + r.body + '). Check the URL.' };
   return { success: true, ok: false, message: 'LiveKit answered with code ' + r.status + '.' };
+}
+
+/* [LK-MULTI] several LiveKit accounts, used in turns. Minutes are counted per person in a call. */
+const monthKey = () => new Date().toISOString().slice(0, 7);
+const LK_RESERVE = 6;
+async function lkRows() {
+  await ensureTables();
+  try { await run('UPDATE vc_lk SET used_minutes=0, period=$1 WHERE period IS NULL OR period<>$1', [monthKey()]); } catch (_) { }
+  return (await query('SELECT * FROM vc_lk ORDER BY position ASC, id ASC')).rows;
+}
+const lkOf = (a) => ({ url: a.url, key: a.key, secret: dec(a.secret_enc) });
+const lkLeft = (a) => Math.max(0, num(a.monthly_limit, 5000) - num(a.used_minutes, 0));
+async function pickAccount() {
+  const rows = await lkRows(); const legacy = await getCreds();
+  if (!rows.length) return credsOk(legacy) ? { cr: legacy } : { error: 'LiveKit is not set up yet.' };
+  const ok = rows.filter((a) => Number(a.enabled) === 1 && lkLeft(a) >= LK_RESERVE && a.url && a.key && a.secret_enc);
+  if (!ok.length) return { error: rows.some((a) => Number(a.enabled) === 1) ? 'All LiveKit accounts are out of minutes for this month.' : 'All LiveKit accounts are paused.' };
+  const strat = (await cfgRaw()).lk_strategy === 'fill' ? 'fill' : 'round';
+  const a = strat === 'fill' ? ok[0] : ok.slice().sort((x, y) => String(x.last_used_at || '').localeCompare(String(y.last_used_at || '')))[0];
+  await run('UPDATE vc_lk SET last_used_at=$1 WHERE id=$2', [iso(), a.id]);
+  return { cr: { ...legacy, provider: 'livekit', lk: lkOf(a), acct: a.id } };
+}
+async function getCredsOf(call) {
+  const cr = await getCreds();
+  const id = call && call.lk_acct;
+  if (!id) return cr;
+  try {
+    const a = (await query('SELECT * FROM vc_lk WHERE id=$1 LIMIT 1', [id])).rows[0];
+    if (a) return { ...cr, provider: 'livekit', lk: lkOf(a), acct: a.id };
+  } catch (_) { }
+  return cr;
+}
+async function lkAddUsage(id, minutes) {
+  if (!id || !(minutes > 0)) return;
+  try { await run('UPDATE vc_lk SET used_minutes = COALESCE(used_minutes,0) + $1 WHERE id=$2', [minutes, id]); } catch (_) { }
+}
+async function lkSummary() {
+  let rows = []; try { rows = await lkRows(); } catch (_) { }
+  let strategy = 'round'; try { strategy = (await cfgRaw()).lk_strategy === 'fill' ? 'fill' : 'round'; } catch (_) { }
+  let limit = 0, used = 0;
+  const accounts = rows.map((a) => {
+    const en = Number(a.enabled) === 1, lim = num(a.monthly_limit, 5000), us = num(a.used_minutes, 0);
+    if (en) { limit += lim; used += Math.min(us, lim); }
+    return { id: a.id, label: a.label, url: a.url, key: a.key, hasSecret: !!a.secret_enc, limit: lim, used: us, left: Math.max(0, lim - us), enabled: en,
+      status: !en ? 'paused' : (lim - us < LK_RESERVE ? 'out' : 'active'),
+      lastOk: a.last_ok === null || a.last_ok === undefined ? null : Number(a.last_ok) === 1, lastError: a.last_error || '', lastTestAt: a.last_test_at || '' };
+  });
+  return { accounts, strategy, totals: { limit, used, left: Math.max(0, limit - used), count: rows.length, active: accounts.filter((a) => a.status === 'active').length } };
+}
+async function lkTestAcct(a, cr0) {
+  const r = await lkTest({ ...cr0, lk: lkOf(a) });
+  try { await run('UPDATE vc_lk SET last_test_at=$1, last_ok=$2, last_error=$3 WHERE id=$4', [iso(), r.ok ? 1 : 0, r.ok ? '' : String(r.message).slice(0, 300), a.id]); } catch (_) { }
+  return r;
+}
+async function lkTestAll(cr0) {
+  const rows = await lkRows();
+  if (!rows.length) return lkTest(cr0);
+  const lines = []; let good = 0;
+  for (const a of rows) {
+    const r = await lkTestAcct(a, cr0);
+    if (r.ok) good++;
+    lines.push(a.label + ': ' + (r.ok ? 'OK' : 'PROBLEM - ' + r.message));
+  }
+  return { success: true, ok: good === rows.length, message: good + ' of ' + rows.length + ' accounts work. ' + lines.join(' | ') };
 }
 
 /* ------------------------------------------------------------------ Agora token (version 007) */
@@ -300,7 +380,15 @@ async function finalize(call, reason) {
   const r = await run("UPDATE vc_calls SET status=$1, ended_at=$2, seconds=$3, end_reason=$4 WHERE id=$5 AND status IN ('ringing','active')", [status, now, seconds, reason, call.id]);
   const changed = r && (r.rowsAffected !== undefined ? r.rowsAffected : r.changes !== undefined ? r.changes : 1);
   if (!changed) return false;
-  try { lkEndRoom(await getCreds(), call.channel); } catch (_) { }
+  try {
+    if (call.lk_acct) {
+      const pj = (await query("SELECT joined_at, left_at FROM vc_part WHERE call_id=$1 AND status IN ('joined','left') AND joined_at IS NOT NULL", [call.id])).rows;
+      let mins = 0;
+      for (const x of pj) mins += Math.max(1, Math.ceil(((x.left_at ? new Date(x.left_at).getTime() : Date.now()) - new Date(x.joined_at).getTime()) / 60000));
+      await lkAddUsage(call.lk_acct, mins);
+    }
+  } catch (_) { }
+  try { lkEndRoom(await getCredsOf(call), call.channel); } catch (_) { }
   await run("UPDATE vc_part SET status=CASE WHEN status='joined' THEN 'left' ELSE 'missed' END, left_at=$1 WHERE call_id=$2 AND status IN ('ringing','joined')", [now, call.id]);
   const all = await parts(call.id);
   for (const p of all) {
@@ -336,8 +424,6 @@ router.post('/start', authUser, async (req, res) => {
     if (!receiverId || receiverId === me) return fail(res, 400, 'BAD_REQUEST', 'Choose someone to call.');
     const c = await cfgGet();
     if (!c.enabled) return fail(res, 403, 'CALLS_OFF', 'Video calls are switched off right now.');
-    const cr = await getCreds();
-    if (!credsOk(cr)) return fail(res, 503, 'NOT_READY', 'Video calls are not set up yet.');
     const L = await limitsFor(me, c);
     if (L.blocked) return fail(res, 403, 'CALLS_BLOCKED', 'Video calls are not available on your account.');
     const my = await followers(me);
@@ -355,8 +441,15 @@ router.post('/start', authUser, async (req, res) => {
     if (await busy(me)) return fail(res, 409, 'ALREADY_IN_CALL', 'You are already in a call.');
     if (await busy(receiverId)) return fail(res, 409, 'BUSY', other.name + ' is on another call.');
 
+    let cr = await getCreds();
+    if (cr.provider === 'livekit') {
+      const pk = await pickAccount();
+      if (pk.error) { console.error('[LK-MULTI] ' + pk.error); return fail(res, 503, 'NOT_READY', 'Video calls are not available right now. Please try again later.'); }
+      cr = pk.cr;
+    }
+    if (!credsOk(cr)) return fail(res, 503, 'NOT_READY', 'Video calls are not set up yet.');
     const id = uuidv4(); const channel = 'c' + id.replace(/-/g, '').slice(0, 24); const now = iso();
-    await run('INSERT INTO vc_calls (id, channel, caller_id, call_type, status, max_seconds, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7)', [id, channel, me, type, 'ringing', L.perCallSeconds, now]);
+    await run('INSERT INTO vc_calls (id, channel, caller_id, call_type, status, max_seconds, created_at, lk_acct) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [id, channel, me, type, 'ringing', L.perCallSeconds, now, cr.acct || null]);
     const myUid = uidFor(me); let rUid = uidFor(receiverId); if (rUid === myUid) rUid = (rUid % 2147483000) + 7;
     await run('INSERT INTO vc_part (call_id, user_id, uid, status, invited_at, joined_at) VALUES ($1,$2,$3,$4,$5,$6)', [id, me, myUid, 'joined', now, now]);
     await run('INSERT INTO vc_part (call_id, user_id, uid, status, invited_at) VALUES ($1,$2,$3,$4,$5)', [id, receiverId, rUid, 'ringing', now]);
@@ -372,7 +465,7 @@ router.post('/start', authUser, async (req, res) => {
 
     const acc = access(cr, channel, myUid, me, c.ring_seconds + L.perCallSeconds + 60);
     const token = acc.token;
-    console.log('[VC-LOG] start provider=' + acc.provider + (acc.provider === 'agora' ? ' appId=' + String(acc.appId).slice(0, 4) + '...' + String(acc.appId).slice(-4) : ' url=' + acc.url));
+    console.log('[VC-LOG] start acct=' + (cr.acct || '-') + ' provider=' + acc.provider + (acc.provider === 'agora' ? ' appId=' + String(acc.appId).slice(0, 4) + '...' + String(acc.appId).slice(-4) : ' url=' + acc.url));
     res.status(201).json({ success: true, call: { id, channel, uid: myUid, token, appId: acc.appId, provider: acc.provider, url: acc.url, type, maxSeconds: L.perCallSeconds, ringSeconds: c.ring_seconds }, receiver: other });
   } catch (e) { console.error('[VC start]', e.message); res.status(500).json({ success: false, error: 'SERVER_ERROR', message: 'Could not start the call.' }); }
 });
@@ -384,7 +477,7 @@ router.post('/:id/accept', authUser, async (req, res) => {
     if (!['ringing', 'active'].includes(call.status)) return fail(res, 410, 'CALL_ENDED', 'This call has ended.');
     const p = (await query('SELECT * FROM vc_part WHERE call_id=$1 AND user_id=$2', [call.id, req.userId])).rows[0];
     if (!p) return fail(res, 403, 'NOT_INVITED', 'This call is not for you.');
-    const cr = await getCreds();
+    const cr = await getCredsOf(call);
     if (!credsOk(cr)) return fail(res, 503, 'NOT_READY', 'Video calls are not set up yet.');
     const now = iso();
     if (call.status === 'ringing') await run("UPDATE vc_calls SET status='active', accepted_at=$1 WHERE id=$2 AND status='ringing'", [now, call.id]);
@@ -453,7 +546,7 @@ router.post('/:id/token', authUser, async (req, res) => {
     if (!p) return fail(res, 403, 'NOT_IN_CALL', 'Not in this call.');
     const left = Math.floor(Number(call.max_seconds) - (Date.now() - new Date(call.accepted_at).getTime()) / 1000);
     if (left < 20) return fail(res, 410, 'TIME_UP', 'Time is up.');
-    const cr = await getCreds();
+    const cr = await getCredsOf(call);
     res.json({ success: true, token: access(cr, call.channel, Number(p.uid), req.userId, left + 30).token });
   } catch (e) { res.status(500).json({ success: false, error: 'SERVER_ERROR' }); }
 });
@@ -516,7 +609,8 @@ function admin(r, { adminAuth, wrap, audit }) {
       recent = (await query(`SELECT c.id, c.call_type, c.status, c.seconds, c.created_at, c.end_reason, u.username AS caller
         FROM vc_calls c LEFT JOIN users u ON u.id = c.caller_id ORDER BY c.created_at DESC LIMIT 15`)).rows;
     } catch (_) { }
-    return { config: c, credentials: { provider: creds.provider, lkUrl: creds.lk.url, lkKey: creds.lk.key, lkHasSecret: !!creds.lk.secret, appId: creds.appId, hasCertificate: !!creds.cert, certTail: creds.cert ? creds.cert.slice(-4) : '', source: creds.fromDashboard ? 'dashboard' : (creds.cert ? 'server settings (old)' : 'none') },
+    const lkr = await lkSummary();
+    return { accounts: lkr.accounts, lkTotals: lkr.totals, lkStrategy: lkr.strategy, config: c, credentials: { provider: creds.provider, lkUrl: creds.lk.url, lkKey: creds.lk.key, lkHasSecret: !!creds.lk.secret, appId: creds.appId, hasCertificate: !!creds.cert, certTail: creds.cert ? creds.cert.slice(-4) : '', source: creds.fromDashboard ? 'dashboard' : (creds.cert ? 'server settings (old)' : 'none') },
       stats: { callsToday: Number(today.n || 0), callsMonth: Number(month.n || 0), minutesMonth: Math.floor(Number(month.sec || 0) / 60), activeNow: Number(active.n || 0) },
       recent, renewsAt: windowOf(c, Date.now()).next.toISOString() };
   }
@@ -561,10 +655,65 @@ function admin(r, { adminAuth, wrap, audit }) {
     res.json({ success: true, ...(await summary()) });
   }));
 
+  /* [LK-MULTI] LiveKit accounts */
+  const lkBody = (b, adding) => {
+    const o = {};
+    o.label = s(b.label, 60).trim();
+    o.url = s(b.lk_url, 200).trim().replace(/\/+$/, ''); o.key = s(b.lk_key, 80).trim(); o.secret = s(b.lk_secret, 200).trim();
+    if (o.url && !/^wss:\/\/[a-z0-9.-]+$/i.test(o.url)) return { error: 'The URL must look like wss://your-project.livekit.cloud' };
+    if (o.key && !/^[A-Za-z0-9_-]{3,80}$/.test(o.key)) return { error: 'The API key has letters and numbers only.' };
+    if (o.secret && !/^[A-Za-z0-9_+\/=-]{20,200}$/.test(o.secret)) return { error: 'The API secret looks wrong. Copy it again from LiveKit.' };
+    if (adding && (!o.url || !o.key || !o.secret)) return { error: 'Please fill the URL, the API key and the API secret.' };
+    const lim = parseInt(b.limit, 10); o.limit = Number.isFinite(lim) ? Math.max(1, Math.min(100000000, lim)) : null;
+    const us = parseInt(b.used, 10); o.used = Number.isFinite(us) ? Math.max(0, Math.min(100000000, us)) : null;
+    return o;
+  };
+  r.post('/hq/video-call/lk', adminAuth, wrap(async (req, res) => {
+    const o = lkBody(req.body, true); if (o.error) return res.status(400).json({ success: false, error: o.error });
+    const rows = await lkRows();
+    if (rows.some((a) => a.key === o.key && lkHost(a.url) === lkHost(o.url))) return res.status(400).json({ success: false, error: 'That account is already in the list.' });
+    const pos = rows.reduce((m, a) => Math.max(m, num(a.position, 0)), 0) + 1;
+    await run('INSERT INTO vc_lk (id, label, url, key, secret_enc, monthly_limit, enabled, used_minutes, period, position) VALUES ($1,$2,$3,$4,$5,$6,1,0,$7,$8)',
+      [uuidv4(), o.label || ('Account ' + (rows.length + 1)), o.url, o.key, enc(o.secret), o.limit || 5000, monthKey(), pos]);
+    await audit(req, 'VIDEO_CALL_LK_ADD', 'video_call', 'livekit', { label: o.label }, 'config');
+    res.json({ success: true, ...(await summary()) });
+  }));
+  r.post('/hq/video-call/lk/:id/edit', adminAuth, wrap(async (req, res) => {
+    const id = s(req.params.id, 80); const o = lkBody(req.body, false); if (o.error) return res.status(400).json({ success: false, error: o.error });
+    const a = (await lkRows()).find((x) => x.id === id); if (!a) return res.status(404).json({ success: false, error: 'Account not found.' });
+    await run('UPDATE vc_lk SET label=$1, monthly_limit=$2, used_minutes=$3 WHERE id=$4', [o.label || a.label, o.limit || a.monthly_limit, o.used === null ? a.used_minutes : o.used, id]);
+    if (o.secret) await run('UPDATE vc_lk SET secret_enc=$1 WHERE id=$2', [enc(o.secret), id]);
+    await audit(req, 'VIDEO_CALL_LK_EDIT', 'video_call', id, { label: o.label }, 'config');
+    res.json({ success: true, ...(await summary()) });
+  }));
+  r.post('/hq/video-call/lk/:id/toggle', adminAuth, wrap(async (req, res) => {
+    const id = s(req.params.id, 80); const a = (await lkRows()).find((x) => x.id === id); if (!a) return res.status(404).json({ success: false, error: 'Account not found.' });
+    await run('UPDATE vc_lk SET enabled=$1 WHERE id=$2', [Number(a.enabled) === 1 ? 0 : 1, id]);
+    await audit(req, 'VIDEO_CALL_LK_TOGGLE', 'video_call', id, {}, 'config');
+    res.json({ success: true, ...(await summary()) });
+  }));
+  r.post('/hq/video-call/lk/:id/test', adminAuth, wrap(async (req, res) => {
+    const id = s(req.params.id, 80); const a = (await lkRows()).find((x) => x.id === id); if (!a) return res.status(404).json({ success: false, error: 'Account not found.' });
+    const r0 = await lkTestAcct(a, await getCreds());
+    res.json({ success: true, ok: r0.ok, message: a.label + ': ' + r0.message });
+  }));
+  r.post('/hq/video-call/lk/:id/delete', adminAuth, wrap(async (req, res) => {
+    const id = s(req.params.id, 80);
+    const n = Number((await query("SELECT COUNT(*) AS n FROM vc_calls WHERE lk_acct=$1 AND status IN ('ringing','active')", [id])).rows[0].n || 0);
+    if (n > 0) return res.status(400).json({ success: false, error: 'Calls are running on this account now. Pause it instead and remove it later.' });
+    await run('DELETE FROM vc_lk WHERE id=$1', [id]);
+    await audit(req, 'VIDEO_CALL_LK_DELETE', 'video_call', id, {}, 'config');
+    res.json({ success: true, ...(await summary()) });
+  }));
+  r.post('/hq/video-call/lk-strategy', adminAuth, wrap(async (req, res) => {
+    await cfgSet('lk_strategy', req.body.strategy === 'fill' ? 'fill' : 'round');
+    res.json({ success: true, ...(await summary()) });
+  }));
+
   /* checks what can be checked without a real call: format, token creation, and (when installed) Agora's own library */
   r.post('/hq/video-call/test', adminAuth, wrap(async (req, res) => {
     const cr0 = await getCreds();
-    if (cr0.provider === 'livekit') return res.json(await lkTest(cr0));
+    if (cr0.provider === 'livekit') return res.json(await lkTestAll(cr0));
     const { appId, cert } = cr0; const lines = [];
     if (!/^[0-9a-f]{32}$/i.test(appId)) return res.json({ success: true, ok: false, message: 'The App ID is missing or not 32 letters and numbers.' });
     lines.push('App ID looks right');
