@@ -147,6 +147,38 @@ function admin(r, d) {
     await audit(req, 'USER_USERNAME_SET', 'user', u.id, { from: u.username, to: name }, name);
     res.json({ success: true, username: name });
   }));
+  /* [CHANGE-NAME] first name, last name and username in one go */
+  r.get('/hq/users/:id/name-check', adminAuth, wrap(async (req, res) => {
+    const u = await user(req.params.id);
+    if (!u) return res.status(404).json({ success: false, error: 'NOT_FOUND' });
+    const name = clean(req.query.u);
+    if (!/^[a-z0-9_]{3,32}$/.test(name)) return res.json({ success: true, state: 'bad', message: 'Use 3-32 letters, numbers or underscores (no spaces).' });
+    if (String(u.username || '').toLowerCase() === name) return res.json({ success: true, state: 'same', message: 'This is their current username.' });
+    if (await taken(name, u.id)) return res.json({ success: true, state: 'taken', message: 'Already used by someone else. Try: ' + ((await suggest(name, 3, u.id)).join(', ') || 'another name'), suggestions: await suggest(name, 3, u.id) });
+    res.json({ success: true, state: 'free', message: 'Available' });
+  }));
+  r.post('/hq/users/:id/name', adminAuth, wrap(async (req, res) => {
+    const u = await user(req.params.id);
+    if (!u) return res.status(404).json({ success: false, error: 'NOT_FOUND' });
+    const b = req.body || {};
+    const nm = (v) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 50);
+    const fn = nm(b.first_name), sn = nm(b.surname), un = b.username === undefined ? '' : clean(b.username);
+    const set = [], args = []; const add = (c, v) => { args.push(v); set.push(c + '=$' + args.length); };
+    if (fn && fn !== (u.first_name || '')) add('first_name', fn);
+    if (sn && sn !== (u.surname || '')) add('surname', sn);
+    if (un && un.toLowerCase() !== String(u.username || '').toLowerCase()) {
+      if (!/^[a-z0-9_]{3,32}$/.test(un)) return res.status(400).json({ success: false, error: 'BAD_USERNAME', message: 'Use 3-32 letters, numbers or underscores (no spaces).' });
+      if (await taken(un, u.id)) return res.status(409).json({ success: false, error: 'USERNAME_TAKEN', message: 'That username is already used by someone else. Try: ' + (await suggest(un, 3, u.id)).join(', ') });
+      add('username', un);
+    } else if (un && un !== String(u.username || '')) add('username', un);
+    if (!set.length) return res.json({ success: true, changed: false, message: 'Nothing to change.' });
+    args.push(u.id);
+    try { await run('UPDATE users SET ' + set.join(', ') + ', updated_at=CURRENT_TIMESTAMP WHERE id=$' + args.length, args); }
+    catch (e) { return res.status(409).json({ success: false, error: 'USERNAME_TAKEN', message: 'That username is already used by someone else.' }); }
+    try { forget && forget(u.id); } catch (_) { /* ignore */ }
+    await audit(req, 'USER_NAME_SET', 'user', u.id, { from: [u.first_name, u.surname, u.username].join(' | '), to: [fn || u.first_name, sn || u.surname, un || u.username].join(' | ') }, un || u.username);
+    res.json({ success: true, changed: true, first_name: fn || u.first_name, surname: sn || u.surname, username: un || u.username });
+  }));
   r.get('/hq/usernames/duplicates', adminAuth, wrap(async (req, res) => {
     const list = await duplicates();
     const out = [];

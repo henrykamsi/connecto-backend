@@ -241,7 +241,7 @@
         '<button class="btn s" data-act="u-verify" data-on="' + (u.is_verified ? 0 : 1) + '" ' + a + '>' + (u.is_verified ? 'Remove verified' : 'Verify') + '</button>' +
         '<button class="btn s" data-act="u-2fa" ' + a + '>Reset 2FA</button><button class="btn s" data-act="u-reset" ' + a + '>Send password reset email</button><button class="btn s" data-act="u-email" ' + a + '>Change email</button>' +
         '<button class="btn s" data-act="u-notify" ' + a + '>Send system message</button>' +
-        '<button class="btn s" data-act="u-setpw" ' + a + '>Change password</button><button class="btn s" data-act="u-pwinfo" ' + a + '>Password look-up</button><button class="btn s" data-act="u-username" data-un="' + esc(u.username || '') + '" ' + a + '>Change username</button>' +
+        '<button class="btn s" data-act="u-setpw" ' + a + '>Change password</button><button class="btn s" data-act="u-pwinfo" ' + a + '>Password look-up</button><button class="btn s" data-act="u-username" data-un="' + esc(u.username || '') + '" ' + a + '>Change username</button><button class="btn p s" data-act="u-name" data-fn="' + esc(u.first_name || '') + '" data-sn="' + esc(u.surname || '') + '" data-un="' + esc(u.username || '') + '" ' + a + '>Change name</button>' +
         (u.account_status !== 'deleted' ? '<button class="btn d s" data-act="u-purge" ' + a + '>Delete permanently</button>' : '') +
         (u.account_status === 'deleted' ? '<button class="btn p s" data-act="u-restore" ' + a + '>Restore account</button><button class="btn d s" data-act="u-purge" ' + a + '>Delete permanently</button>' : '<button class="btn d s" data-act="u-delete" ' + a + '>Delete account</button>') + '</div>';
       h += '<h2>Devices</h2>' + (j.sessions.length ? j.sessions.map(function (s) { return '<div class="sub">' + esc([s.device_type, s.device_model, s.os_version].filter(Boolean).join(' · ') || 'device') + ' · seen ' + when(s.last_seen_at) + (s.revoked_at ? ' · signed out' : '') + '</div>'; }).join('') : '<div class="sub">No sessions.</div>');
@@ -263,6 +263,23 @@
     }).catch(fail);
     else if (act === 'u-temppw') hq('/users/' + id + '/temp-password', 'POST', {}).then(function (r) { openSheet('<h3>Temporary password</h3><div class="sub">Shown once. Send it to the person; the old password no longer works and they are signed out everywhere.</div><div class="box" style="margin:10px 0;font-size:22px;font-family:monospace;letter-spacing:2px;text-align:center;user-select:all">' + esc(r.password) + '</div><div class="acts"><button class="btn" data-act="close">Done</button></div>'); }).catch(fail);
     else if (act === 'u-username') form('Change username', 'It must be unique. Taken names are refused with suggestions.', [{ name: 'username', label: 'New username', value: el.getAttribute('data-un') || '' }], 'Save', function (v) { hq('/users/' + id + '/username', 'POST', { username: v.username }).then(done('Username saved')).catch(fail); });
+    else if (act === 'u-name') {
+      form('Change name', 'Change the first name, last name and username. The username must be unique: it tells you right away if someone already has it. The app shows the new name straight away.', [{ name: 'first_name', label: 'First name', value: el.getAttribute('data-fn') || '' }, { name: 'surname', label: 'Last name', value: el.getAttribute('data-sn') || '' }, { name: 'username', label: 'Username (no spaces)', value: el.getAttribute('data-un') || '' }], 'Save name', function (v) { hq('/users/' + id + '/name', 'POST', v).then(function (r) { if (r.changed === false) { toast('Nothing to change'); closeSheet(); return; } done('Name saved')(r); }).catch(fail); });
+      var inp = sheet.querySelector('input[name=username]');
+      if (inp) {
+        inp.insertAdjacentHTML('afterend', '<div class="sub" id="unchk" style="margin-top:4px"></div>');
+        var tm = null, box = sheet.querySelector('#unchk');
+        inp.addEventListener('input', function () {
+          clearTimeout(tm); var val = inp.value.trim(); if (!val) { box.innerHTML = ''; return; }
+          box.innerHTML = 'Checking...';
+          tm = setTimeout(function () {
+            hq('/users/' + id + '/name-check?u=' + encodeURIComponent(val)).then(function (r) {
+              box.innerHTML = '<span class="tag ' + (r.state === 'free' ? 'g' : (r.state === 'same' ? '' : 'r')) + '">' + (r.state === 'free' ? 'Available' : (r.state === 'same' ? 'Current' : (r.state === 'taken' ? 'Already exists' : 'Not allowed'))) + '</span> ' + esc(r.message);
+            }).catch(function () { box.innerHTML = ''; });
+          }, 400);
+        });
+      }
+    }
     else if (act === 'u-rlift') hq('/users/' + id + '/restrict-lift', 'POST', { key: el.getAttribute('data-key') }).then(done('Lifted')).catch(fail);
     else if (act === 'u-warn') form('Policy violation', 'Sends a warning notification and adds a strike. 3 strikes in 30 days = 7 day suspension, 5 = 30 days.', [{ name: 'policy', label: 'Policy', type: 'select', options: [['hate speech', 'Hate speech'], ['harassment', 'Harassment'], ['inappropriate content', 'Inappropriate content'], ['spam', 'Spam'], ['impersonation', 'Impersonation'], ['other', 'Other']], value: 'inappropriate content' }, { name: 'text', label: 'Message the user sees', type: 'textarea', ph: 'Your content broke Connecto rules...' }], 'Send warning', function (v) { hq('/users/' + id + '/warn', 'POST', v).then(function (r) { toast('Warning sent. Strikes: ' + r.strikes + (r.auto ? ' (' + r.auto + ')' : '')); closeSheet(); render(); }).catch(fail); });
     else if (act === 'u-hold') form('Lock this account until verified', 'Their app shows a locked screen. They must enter a code (email or in-app notification), then set a new password. Nothing else works until then.', [{ name: 'reason', label: 'Reason shown on their screen', value: 'We detected unusual activity on your account.' }, { name: 'out', label: 'Also sign them out of every device first?', type: 'select', options: [['', 'No, keep them signed in'], ['1', 'Yes, sign out everywhere']], value: '' }], 'Lock account', function (v) { hq('/users/' + id + '/hold', 'POST', { reason: v.reason, forceLogout: !!v.out }).then(done('Account locked')).catch(fail); }, true);
