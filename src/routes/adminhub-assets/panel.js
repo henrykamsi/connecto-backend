@@ -340,7 +340,7 @@
       var h = '<div class="chips">' + [['pending', 'Waiting'], ['resolved', 'Resolved'], ['dismissed', 'Dismissed'], ['all', 'All']].map(function (f) { return '<button data-act="rfilter" data-f="' + f[0] + '" class="' + (st.status === f[0] ? 'on' : '') + '">' + f[1] + '</button>'; }).join('') + '</div>';
       if (!j.reports.length) h += '<div class="row mut">Nothing here. No reports in this list.</div>';
       j.reports.forEach(function (r) {
-        h += '<div class="row"><div class="rowtop"><div><div class="name">' + esc(r.category || 'Report') + ' <span class="tag ' + (r.status === 'pending' || !r.status ? 'y' : '') + '">' + esc(r.status || 'pending') + '</span></div>' +
+        h += '<div class="row"><div class="rowtop"><div><div class="name">' + esc(r.category || 'Report') + ' <span class="tag ' + (r.status === 'pending' || r.status === 'open' || !r.status ? 'y' : '') + '">' + esc(r.status || 'pending') + '</span></div>' +
           '<div class="sub">' + (r.reporter_username ? '@' + esc(r.reporter_username) : 'someone') + ' reported ' + (r.reported_username ? '@' + esc(r.reported_username) : 'content') + ' · ' + when(r.created_at) + '</div>' +
           (r.description ? '<div style="margin-top:6px">' + esc(r.description) + '</div>' : '') + (r.post_text ? '<div class="sub" style="margin-top:6px">Post: ' + esc(r.post_text) + '</div>' : '') + '</div></div><div class="acts">' +
           (r.post_id ? '<button class="btn d s" data-act="p-delete" data-id="' + esc(r.post_id) + '">Delete post</button>' : '') +

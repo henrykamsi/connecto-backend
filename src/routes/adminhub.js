@@ -636,16 +636,25 @@ router.post("/hq/posts/:id/label", adminAuth, wrap(async (req, res) => {
 }));
 
 /* ------------------------------ REPORTS and MODERATION ------------------------------ */
+/* [REPORTS-SEE] works with whatever column names the reports table has, and shows 'open' reports as waiting */
 router.get("/hq/reports", adminAuth, wrap(async (req, res) => {
-  const status = s(req.query.status, 12) || "pending";
-  const list = await rows(
-    `SELECT r.id, r.category, r.description, r.status, r.created_at, r.post_id, r.message_id, r.reported_user_id, r.reporter_id,
-            ru.username reported_username, rp.username reporter_username, substr(COALESCE(p.text,''),1,120) post_text
-       FROM reports r
-       LEFT JOIN users ru ON ru.id = r.reported_user_id LEFT JOIN users rp ON rp.id = r.reporter_id LEFT JOIN posts p ON p.id = r.post_id
-      WHERE ${status === "all" ? "1=1" : "COALESCE(r.status,'pending') = $1"} ORDER BY r.created_at DESC LIMIT 100`,
-    status === "all" ? [] : [status]);
-  res.json({ success: true, reports: list });
+  try {
+    const status = s(req.query.status, 12) || "pending";
+    let cols = new Set();
+    try { cols = new Set((await query("PRAGMA table_info(reports)")).rows.map((x) => String(x.name))); } catch (_) { }
+    const has = (c) => cols.has(c);
+    const pc = has("reported_post_id") && has("post_id") ? "COALESCE(r.reported_post_id, r.post_id)" : has("reported_post_id") ? "r.reported_post_id" : has("post_id") ? "r.post_id" : "NULL";
+    const mc = has("reported_message_id") && has("message_id") ? "COALESCE(r.reported_message_id, r.message_id)" : has("reported_message_id") ? "r.reported_message_id" : has("message_id") ? "r.message_id" : "NULL";
+    const uc = has("reported_user_id") ? "r.reported_user_id" : "NULL";
+    const sc = has("status") ? "COALESCE(r.status,'pending')" : "'pending'";
+    const where = status === "all" ? "1=1" : status === "pending" ? sc + " IN ('pending','open')" : sc + " = $1";
+    const list = (await query(
+      "SELECT r.id, r.category, r.description, " + sc + " AS status, r.created_at, " + pc + " AS post_id, " + mc + " AS message_id, COALESCE(" + uc + ", p.author_id) AS reported_user_id, r.reporter_id, " +
+      "ru.username AS reported_username, rp.username AS reporter_username, substr(COALESCE(p.text,''),1,120) AS post_text " +
+      "FROM reports r LEFT JOIN posts p ON p.id = " + pc + " LEFT JOIN users ru ON ru.id = COALESCE(" + uc + ", p.author_id) LEFT JOIN users rp ON rp.id = r.reporter_id " +
+      "WHERE " + where + " ORDER BY r.created_at DESC LIMIT 100", status === "all" || status === "pending" ? [] : [status])).rows;
+    res.json({ success: true, reports: list });
+  } catch (e) { console.error("[REPORTS-SEE]", e.message); res.status(500).json({ success: false, error: "Reports could not be read: " + e.message }); }
 }));
 router.post("/hq/reports/:id/resolve", adminAuth, wrap(async (req, res) => {
   const status = s(req.body.status, 12) === "dismissed" ? "dismissed" : "resolved";
