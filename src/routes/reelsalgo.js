@@ -11,7 +11,6 @@ const { query, run } = require('../db');
 const gate = require('./boostgate');
 
 const router = express.Router();
-const HIDE_H = 12;
 const MIX = { following: 0.40, friend: 0.35, stranger: 0.25 };
 const STAGE_REACH = [30, 150, 600, 2500, 10000, Infinity];
 const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
@@ -39,6 +38,7 @@ router.get('/reels', auth, async (req, res) => {
     await gate.ensure();
     const uid = req.userId; const limit = clamp(Number(req.query.limit || 10), 1, 30);
     const now = Date.now();
+    const cfg = await gate.getCfg(); const hideMs = cfg.hideMin * 60000;
     const [fol, fr, bl1, bl2, hid, seenR, ints, asig, tsig] = await Promise.all([
       rows('SELECT following_id AS id FROM follows WHERE follower_id=$1', [uid]),
       rows('SELECT CASE WHEN user_a_id=$1 THEN user_b_id ELSE user_a_id END AS id FROM friendships WHERE user_a_id=$1 OR user_b_id=$1', [uid]),
@@ -59,12 +59,13 @@ router.get('/reels', auth, async (req, res) => {
     /* 1) dashboard boosts: everyone, nobody can skip them */
     const bz = await gate.eligible(uid, 'reels', limit, true);
     const boostIds = bz.items.map((x) => x.id);
+    if (bz.debug) console.log('[BOOST-GATE] reels user=' + uid + ' ' + bz.debug);
     let boosted = [];
     if (boostIds.length) {
       const ph = boostIds.map((_, i) => '$' + (i + 2)).join(',');
       const got = await rows('SELECT ' + COLS + ', s.stage AS _stage FROM posts p JOIN users u ON u.id=p.author_id LEFT JOIN post_stats s ON s.post_id=p.id WHERE ' + LIVE + ' AND p.id IN (' + ph + ')', [uid, ...boostIds]);
       const byId = {}; got.forEach((r) => { byId[r.id] = r; });
-      boosted = boostIds.map((id) => byId[id]).filter(Boolean).map((r) => ({ ...r, _src: 'boost' }));
+      boosted = bz.items.map((x) => byId[x.id] ? { ...byId[x.id], _src: 'boost', _level: x.level } : null).filter(Boolean);
     }
     const taken = new Set(boosted.map((p) => p.id));
 
@@ -72,7 +73,7 @@ router.get('/reels', auth, async (req, res) => {
     const cand = await rows(
       'SELECT ' + COLS + ', COALESCE(s.stage,0) AS _stage, s.state AS _state, COALESCE(s.nf_served,0) AS _nf, COALESCE(s.quality,0.22) AS _q, COALESCE(s.engagement,0.03) AS _e ' +
       'FROM posts p JOIN users u ON u.id=p.author_id LEFT JOIN post_stats s ON s.post_id=p.id WHERE ' + LIVE + ' AND p.author_id<>$1 AND ' + VIDEO + " AND p.created_at >= datetime('now','-30 days') ORDER BY p.created_at DESC LIMIT 600", [uid]);
-    const fresh = [], recycle = [];
+    const fresh = [], recycle = [], held = [];
     for (const p of cand) {
       if (taken.has(p.id) || hidden.has(p.id) || blocked.has(p.author_id) || p.audience === 'only_me' || p.audience === 'private') continue;
       const rel = friends.has(p.author_id) ? 'friend' : following.has(p.author_id) ? 'following' : 'stranger';
@@ -91,7 +92,8 @@ router.get('/reels', auth, async (req, res) => {
       if (ageH > 72) sc *= 0.6;                       // older than 3 days is pushed down
       p._score = sc;
       const at = seenAt[p.id];
-      if (!at) fresh.push(p); else if (now - at >= HIDE_H * 3600000) { p._at = at; recycle.push(p); }
+      p._at = at || 0;
+      if (!at) fresh.push(p); else if (now - at >= hideMs) recycle.push(p); else held.push(p);
     }
     const L = Math.max(0, limit - boosted.length);
     const lists = {
@@ -110,16 +112,23 @@ router.get('/reels', auth, async (req, res) => {
       recycle.sort((a, b) => a._at - b._at);
       for (const p of recycle) { if (picked.length >= L) break; picked.push(p); }
     }
-    /* put boosted posts evenly between the others */
-    const out = picked.slice();
-    boosted.forEach((b, i) => { const pos = Math.min(out.length, Math.floor(((i + 0.5) * (out.length + boosted.length)) / boosted.length)); out.splice(pos, 0, b); });
+    if (cfg.neverEmpty && picked.length < L) {      /* [PLAN-B] never empty: rotate posts watched before, the one watched longest ago first */
+      held.sort((a, b) => a._at - b._at);
+      for (const p of held) { if (picked.length >= L) break; p._rel = p._rel + '-repeat'; picked.push(p); }
+      if (picked.length < L) {                       /* still short: now and then their own videos */
+        const mine = await rows('SELECT ' + COLS + ' FROM posts p JOIN users u ON u.id=p.author_id WHERE ' + LIVE + ' AND p.author_id=$1 AND ' + VIDEO + ' ORDER BY RANDOM() LIMIT 2', [uid]);
+        for (const p of mine) { if (picked.length >= L) break; p._rel = 'own-repeat'; picked.push(p); }
+      }
+    }
+    /* boosted: Viral first, High and Medium spread between the others */
+    const out = gate.place(picked, boosted);
 
     /* 3) remember what was served (hidden for 12 hours) and count it for the viral ladder */
     const iso = new Date().toISOString();
     for (const p of out) {
       try {
         await run('INSERT INTO reel_seen (user_id, post_id, seen_at) VALUES ($1,$2,$3) ON CONFLICT(user_id, post_id) DO UPDATE SET seen_at=excluded.seen_at', [uid, p.id, iso]);
-        const stranger = p._src === 'boost' || p._rel === 'stranger';
+        const stranger = p._src === 'boost' || p._rel === 'stranger' || p._rel === 'stranger-repeat';
         await run('INSERT OR IGNORE INTO post_stats (post_id) VALUES ($1)', [p.id]);
         await run('UPDATE post_stats SET served = served + 1, nf_served = nf_served + $2 WHERE post_id=$1', [p.id, stranger ? 1 : 0]);
       } catch (e) { /* counting must never break reels */ }
@@ -128,7 +137,7 @@ router.get('/reels', auth, async (req, res) => {
     const posts = await Promise.all(out.map(async (row) => {
       let url = null;
       if (row.media_url) { try { url = String(row.media_url).indexOf('http') === 0 ? row.media_url : await b2.signedDownload(row.media_url, 3600); } catch (e) { console.error('[REELS-MEDIA-SIGN]', e.message); } }
-      const { viewer_reacted_int, _src, _rel, _t, _score, _at, _stage, _state, _nf, _q, _e, audience, ...rest } = row;
+      const { viewer_reacted_int, _src, _rel, _t, _score, _at, _stage, _state, _nf, _q, _e, _level, audience, ...rest } = row;
       return { ...rest, media_url: url, viewer_has_reacted: Number(viewer_reacted_int) === 1, source: _src || _rel || 'recycled' };
     }));
     res.json({ success: true, posts, engine: 'connecto-reels-v1', pagination: { limit, offset: Number(req.query.offset || 0), returned: posts.length } });

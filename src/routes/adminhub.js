@@ -598,6 +598,22 @@ router.post("/hq/posts/:id/restore", adminAuth, wrap(async (req, res) => {
   await audit(req, "POST_RESTORED", "post", req.params.id);
   res.json({ success: true });
 }));
+router.get("/hq/feed-settings", adminAuth, wrap(async (req, res) => {
+  const g = require("./boostgate"); const c = await g.getCfg(true);
+  res.json({ success: true, hide_minutes: c.hideMin, never_empty: c.neverEmpty, options: g.HIDE_OPTIONS });
+}));
+router.post("/hq/feed-settings", adminAuth, wrap(async (req, res) => {
+  const g = require("./boostgate");
+  if (req.body.hide_minutes !== undefined) {
+    const n = parseInt(req.body.hide_minutes, 10);
+    if (!(n >= 1 && n <= 2880)) return res.status(400).json({ success: false, error: "Choose a time from the list." });
+    await g.setCfg("hide_minutes", n);
+  }
+  if (req.body.never_empty !== undefined) await g.setCfg("never_empty", req.body.never_empty ? "1" : "0");
+  await audit(req, "FEED_SETTINGS", "feed", "settings", req.body);
+  const c = await g.getCfg(true);
+  res.json({ success: true, hide_minutes: c.hideMin, never_empty: c.neverEmpty, options: g.HIDE_OPTIONS });
+}));
 router.post("/hq/posts/:id/boost", adminAuth, wrap(async (req, res) => {
   const id = req.params.id;
   const hours = Math.min(720, Math.max(1, num(req.body.hours) || 72));

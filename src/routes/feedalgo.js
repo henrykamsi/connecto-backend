@@ -454,13 +454,14 @@ router.get("/feed/smart", auth, async (req, res) => {
     const uid = req.userId;
     const limit = clamp(Number(req.query.limit || 20), 1, 50);
 
+    const fcfg = await boostGate.getCfg(); /* [PLAN-B] */
     const [fol, fr, ints, author, topic, recentServed, liked] = await Promise.all([
       safeRows("SELECT following_id AS id FROM follows WHERE follower_id=$1", [uid]),
       safeRows("SELECT CASE WHEN user_a_id=$1 THEN user_b_id ELSE user_a_id END AS id FROM friendships WHERE user_a_id=$1 OR user_b_id=$1", [uid]),
       safeRows("SELECT interest FROM user_interests WHERE user_id=$1", [uid]),
       safeRows("SELECT key, score FROM user_signals WHERE user_id=$1 AND kind='author'", [uid]),
       safeRows("SELECT key, score FROM user_signals WHERE user_id=$1 AND kind='topic'", [uid]),
-      safeRows("SELECT post_id FROM feed_served WHERE user_id=$1 AND served_at > datetime('now','-" + CFG.RESEEN_BLOCK_HOURS + " hours')", [uid]),
+      safeRows("SELECT post_id FROM feed_served WHERE user_id=$1 AND served_at > datetime('now','-" + fcfg.hideMin + " minutes')", [uid]),
       safeRows("SELECT p.author_id AS id, COUNT(*) c FROM reactions r JOIN posts p ON p.id=r.post_id WHERE r.user_id=$1 AND r.created_at > datetime('now','-30 days') GROUP BY p.author_id", [uid])
     ]);
     const ctx = {
@@ -536,7 +537,7 @@ router.get("/feed/smart", auth, async (req, res) => {
         " AND COALESCE(p.audience,'everyone')='everyone' AND (p.privacy IS NULL OR p.privacy='public') ORDER BY p.created_at DESC LIMIT 100", [uid]);
       take(rank(wide, "wide", true), room - chosen.size);
     }
-    if (chosen.size < room) {
+    if (fcfg.neverEmpty && chosen.size < room) {
       take(rank([...poolF, ...poolB, ...poolE], "rewatch", false), room - chosen.size);
     }
 
@@ -551,24 +552,35 @@ router.get("/feed/smart", auth, async (req, res) => {
       if (!best) break;
       rrList.push(rr[best].shift()); cnt[best]++;
     }
-    const ordered = diversify(rrList, room);
+    if (fcfg.neverEmpty && rrList.length < room) {   /* [PLAN-B] never empty: rotate what was watched before (oldest first), then now and then their own */
+      const skip = new Set([...rrList.map((p) => p.id), ...bz.items.map((x) => x.id)]);
+      const fill = await safeRows("SELECT " + POST_COLS + ", fs.served_at AS _seen FROM posts p JOIN users u ON u.id=p.author_id LEFT JOIN post_stats s ON s.post_id=p.id LEFT JOIN feed_served fs ON fs.post_id=p.id AND fs.user_id=$1 WHERE " + BASE_WHERE + " AND COALESCE(p.audience,'everyone')='everyone' AND (p.privacy IS NULL OR p.privacy='public') ORDER BY (fs.served_at IS NOT NULL), fs.served_at ASC, p.created_at DESC LIMIT 80", [uid]);
+      for (const p of fill) { if (rrList.length >= room) break; if (!skip.has(p.id)) { skip.add(p.id); rrList.push({ ...p, source: "repeat" }); } }
+      if (rrList.length < room) {
+        const own = await safeRows("SELECT " + POST_COLS + " FROM posts p JOIN users u ON u.id=p.author_id LEFT JOIN post_stats s ON s.post_id=p.id WHERE p.author_id=$1 AND p.deleted_at IS NULL AND (p.status IS NULL OR p.status='published') ORDER BY RANDOM() LIMIT 1", [uid]);
+        if (own.length && !skip.has(own[0].id)) rrList.push({ ...own[0], source: "own-repeat" });
+      }
+    }
+    let ordered = diversify(rrList, room);
+    const bset = new Set(bz.items.map((x) => x.id));
+    ordered = ordered.filter((p) => !bset.has(p.id));
     const have = new Set(ordered.map((p) => p.id));
     const bids = bz.items.map((x) => x.id).filter((id) => !have.has(id));
     if (bids.length) {
       const rowsB = await safeRows("SELECT " + POST_COLS + " FROM posts p JOIN users u ON u.id=p.author_id LEFT JOIN post_stats s ON s.post_id=p.id WHERE p.id IN (" + ph(bids.length) + ")", bids);
       const byId = {}; rowsB.forEach((r) => { byId[r.id] = r; });
-      const bl = bids.map((id) => byId[id]).filter(Boolean).map((p) => ({ ...p, source: "boost" }));
-      bl.forEach((b, i) => { const pos = Math.min(ordered.length, Math.floor(((i + 0.5) * (ordered.length + bl.length)) / bl.length)); ordered.splice(pos, 0, b); });
+      const bl = bz.items.filter((x) => !have.has(x.id) && byId[x.id]).map((x) => ({ ...byId[x.id], source: "boost", _level: x.level }));
+      ordered = boostGate.place(ordered, bl);
     }
     /* your own new post: shown once at the very top, then never again */
     if (Number(req.query.offset || 0) === 0) {
       const mine = await safeRows("SELECT " + POST_COLS + " FROM posts p JOIN users u ON u.id=p.author_id LEFT JOIN post_stats s ON s.post_id=p.id WHERE p.author_id=$1 AND p.deleted_at IS NULL AND (p.status IS NULL OR p.status='published') AND p.created_at >= datetime('now','-3 hours') AND p.id NOT IN (SELECT post_id FROM feed_served WHERE user_id=$1) ORDER BY p.created_at DESC LIMIT 1", [uid]);
-      if (mine.length) ordered.unshift({ ...mine[0], source: "own" });
+      if (mine.length) { const nv = ordered.filter((p) => p._level >= 5).length; ordered.splice(nv, 0, { ...mine[0], source: "own" }); }
     }
 
     // remember what was served + spend the stranger budget
     for (const p of ordered) {
-      const isStranger = !ctx.following.has(p.author_id) && !ctx.friends.has(p.author_id) && p.source !== "own";
+      const isStranger = !ctx.following.has(p.author_id) && !ctx.friends.has(p.author_id) && String(p.source).indexOf("own") !== 0;
       try {
         await run("INSERT INTO feed_served (user_id,post_id,source) VALUES ($1,$2,$3) ON CONFLICT(user_id,post_id) DO UPDATE SET served_at=CURRENT_TIMESTAMP, source=$3", [uid, p.id, p.source]);
         await run("INSERT OR IGNORE INTO post_stats (post_id) VALUES ($1)", [p.id]);
@@ -577,6 +589,7 @@ router.get("/feed/smart", auth, async (req, res) => {
     }
 
     const signed = await signMedia(ordered);
+    if (bz.debug) console.log("[BOOST-GATE] feed user=" + uid + " " + bz.debug);
     res.json({
       success: true,
       posts: signed,
