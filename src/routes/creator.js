@@ -935,11 +935,28 @@ function admin(r, H) {
     cfgCache.at = 0; res.json({ success: true, config: await cfg() });
   });
 
+  /* [COUNTRY-LIST] every country, from a free API (restcountries.com, then countriesnow.space), with a built-in list as backup. Never hangs. */
+  const WORLD_BACKUP = ["Afghanistan","Albania","Algeria","Andorra","Angola","Antigua and Barbuda","Argentina","Armenia","Australia","Austria","Azerbaijan","Bahamas","Bahrain","Bangladesh","Barbados","Belarus","Belgium","Belize","Benin","Bhutan","Bolivia","Bosnia and Herzegovina","Botswana","Brazil","Brunei","Bulgaria","Burkina Faso","Burundi","Cambodia","Cameroon","Canada","Cape Verde","Central African Republic","Chad","Chile","China","Colombia","Comoros","DR Congo","Republic of the Congo","Costa Rica","Ivory Coast","Croatia","Cuba","Cyprus","Czechia","Denmark","Djibouti","Dominica","Dominican Republic","Ecuador","Egypt","El Salvador","Equatorial Guinea","Eritrea","Estonia","Eswatini","Ethiopia","Fiji","Finland","France","Gabon","Gambia","Georgia","Germany","Ghana","Greece","Grenada","Guatemala","Guinea","Guinea-Bissau","Guyana","Haiti","Honduras","Hungary","Iceland","India","Indonesia","Iran","Iraq","Ireland","Israel","Italy","Jamaica","Japan","Jordan","Kazakhstan","Kenya","Kiribati","Kosovo","Kuwait","Kyrgyzstan","Laos","Latvia","Lebanon","Lesotho","Liberia","Libya","Liechtenstein","Lithuania","Luxembourg","Madagascar","Malawi","Malaysia","Maldives","Mali","Malta","Marshall Islands","Mauritania","Mauritius","Mexico","Micronesia","Moldova","Monaco","Mongolia","Montenegro","Morocco","Mozambique","Myanmar","Namibia","Nauru","Nepal","Netherlands","New Zealand","Nicaragua","Niger","Nigeria","North Korea","North Macedonia","Norway","Oman","Pakistan","Palau","Palestine","Panama","Papua New Guinea","Paraguay","Peru","Philippines","Poland","Portugal","Qatar","Romania","Russia","Rwanda","Saint Kitts and Nevis","Saint Lucia","Saint Vincent and the Grenadines","Samoa","San Marino","Sao Tome and Principe","Saudi Arabia","Senegal","Serbia","Seychelles","Sierra Leone","Singapore","Slovakia","Slovenia","Solomon Islands","Somalia","South Africa","South Korea","South Sudan","Spain","Sri Lanka","Sudan","Suriname","Sweden","Switzerland","Syria","Taiwan","Tajikistan","Tanzania","Thailand","Timor-Leste","Togo","Tonga","Trinidad and Tobago","Tunisia","Turkey","Turkmenistan","Tuvalu","Uganda","Ukraine","United Arab Emirates","United Kingdom","United States","Uruguay","Uzbekistan","Vanuatu","Vatican City","Venezuela","Vietnam","Yemen","Zambia","Zimbabwe"];
+  let worldCache = { at: 0, list: null };
+  async function fetchJson(url, ms) {
+    const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), ms);
+    try { const r = await fetch(url, { signal: ctl.signal }); return await r.json(); } finally { clearTimeout(t); }
+  }
+  async function worldList() {
+    if (worldCache.list && Date.now() - worldCache.at < 6 * 3600e3) return worldCache.list;
+    let names = [];
+    try { const j = await fetchJson("https://restcountries.com/v3.1/all?fields=name", 3000); if (Array.isArray(j)) names = j.map((x) => x && x.name && x.name.common).filter(Boolean); } catch (e) { /* try the next one */ }
+    if (names.length < 100) { try { const j = await fetchJson("https://countriesnow.space/api/v0.1/countries/iso", 3000); if (j && Array.isArray(j.data)) names = j.data.map((x) => x && x.name).filter(Boolean); } catch (e) { /* use backup */ } }
+    const good = names.length >= 100;
+    const list = Array.from(new Set(good ? names : WORLD_BACKUP)).sort();
+    worldCache = { at: good ? Date.now() : Date.now() - 5.5 * 3600e3, list };
+    return list;
+  }
   get("/hq/creator/countries", async (req, res) => {
     const on = (await rows("SELECT name FROM creator_countries ORDER BY name")).map((x) => x.name);
-    let all = [];
-    try { const j = await (await fetch("https://restcountries.com/v3.1/all?fields=name")).json(); all = j.map((c) => c.name && c.name.common).filter(Boolean).sort(); } catch (e) { all = on; }
-    res.json({ success: true, eligible: on, all });
+    const all = (await worldList()).slice();
+    on.concat(["Nigeria"]).forEach((x) => { if (all.indexOf(x) < 0) all.push(x); });
+    res.json({ success: true, eligible: on, all: all.sort() });
   });
   post("/hq/creator/countries", async (req, res) => {
     const list = Array.isArray(req.body && req.body.countries) ? req.body.countries.map((x) => s(x, 100)).filter(Boolean) : [];

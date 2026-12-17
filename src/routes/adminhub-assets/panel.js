@@ -907,7 +907,7 @@
   }
   function drawCountries() {
     var sel = document.getElementById('ccsel'), ch = document.getElementById('ccchips'); if (!sel || !ch) return;
-    sel.innerHTML = '<option value="">Choose a country...</option>' + S.crAll.filter(function (c) { return !S.crc[c]; }).map(function (c) { return '<option value="' + esc(c) + '">' + esc(c) + '</option>'; }).join('');
+    sel.innerHTML = '<option value="">Choose a country (' + S.crAll.filter(function (c) { return !S.crc[c]; }).length + ' available)...</option>' + S.crAll.filter(function (c) { return !S.crc[c]; }).map(function (c) { return '<option value="' + esc(c) + '">' + esc(c) + '</option>'; }).join('');
     var on = Object.keys(S.crc).filter(function (k) { return S.crc[k]; }).sort();
     ch.innerHTML = on.length ? on.map(function (c) { return '<span class="tag g" style="font-size:13px;padding:6px 10px">' + esc(c) + ' <a href="#" data-act="cr-crem" data-c="' + esc(c) + '" style="margin-left:6px;text-decoration:none;color:inherit;font-weight:700">x</a></span>'; }).join('') : '<span class="mut">No country is eligible yet. Nobody can apply.</span>';
     var el = document.getElementById('ccn'); if (el) el.textContent = 'Eligible countries (' + on.length + ')';
