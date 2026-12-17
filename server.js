@@ -329,6 +329,7 @@ app.use(require("./src/routes/insights").tracker);
 app.use(require("./src/routes/adminhub").guard);
 /* [REPORTS-FIX] */
 try { app.use("/api/v1", require("./src/routes/reportsfix").router); } catch (e) { console.error("[REPORTS-FIX] mount failed:", e.message); }
+try { app.use("/api/v1", require("./src/routes/reelsalgo").router); } catch (e) { console.error("[REELS-ALGO] mount failed:", e.message); } /* [REELS-ALGO] */
 /* [SIGNUP-CFG] */
 try { app.use("/api/v1", require("./src/routes/signupcfg").router); } catch (e) { console.error("[SIGNUP-CFG] mount failed:", e.message); }
 /* [RECOVERY-ROUTES] find account, recovery without email, sign-up wizard, birthdays */

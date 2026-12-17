@@ -21,6 +21,7 @@ const jwt = require("jsonwebtoken");
 const { v4: uuidv4 } = require("uuid");
 const env = require("../config/env");
 const { query, run } = require("../db");
+const boostGate = require("./boostgate"); /* [BOOST-GATE] */
 
 let b2 = null;
 try { b2 = require("../providers/b2"); } catch (e) { /* media signing optional */ }
@@ -474,9 +475,13 @@ router.get("/feed/smart", auth, async (req, res) => {
     const seenSet = new Set(recentServed.map((x) => x.post_id));
     const close = [...new Set([...ctx.following, ...ctx.friends])];
 
-    const wantF = Math.max(1, Math.round(limit * CFG.MIX.follow));
-    const wantB = Math.max(1, Math.round(limit * CFG.MIX.boosted));
-    const wantE = Math.max(1, limit - wantF - wantB);
+    /* [BOOST-GATE] dashboard boosts go to everyone. The rest: 40% people you follow, 35% friends, 25% strangers */
+    const bz = await boostGate.eligible(uid, "feed", limit, false);
+    const room = Math.max(0, limit - bz.items.length);
+    const wantFol = Math.round(room * 0.40), wantFr = Math.round(room * 0.35), wantS = Math.max(0, room - wantFol - wantFr);
+    const wantB = Math.max(1, Math.round(wantS * 0.6)), wantE = Math.max(1, wantS - wantB);
+    const tsx = (x) => { const t = new Date(String(x).replace(" ", "T") + (String(x).indexOf("T") >= 0 ? "" : "Z")).getTime(); return Number.isFinite(t) ? t : 0; };
+    const rankFresh = (arr, src) => arr.filter((p) => !seenSet.has(p.id)).map((p) => ({ ...p, _score: tsx(p.created_at) / 1e13, source: src })).sort((a, b) => b._score - a._score);
 
     // A) people you follow / friends (last 3 days)
     let poolF = [];
@@ -518,28 +523,52 @@ router.get("/feed/smart", auth, async (req, res) => {
 
     const chosen = new Map();
     const take = (arr, n) => { let k = 0; for (const p of arr) { if (k >= n) break; if (!chosen.has(p.id)) { chosen.set(p.id, p); k++; } } };
-    take(rank(poolF, "following", true), wantF);
+    take(rankFresh(poolF.filter((p) => ctx.friends.has(p.author_id)), "friend"), wantFr);
+    take(rankFresh(poolF.filter((p) => !ctx.friends.has(p.author_id)), "following"), wantFol);
     take(rank(poolB, "boosted", true), wantB);
     take(rank(poolE, "explore", true), wantE);
 
     // fill gaps with whatever fresh candidates remain, then (last resort) already-seen ones
-    if (chosen.size < limit) take(rank([...poolF, ...poolB, ...poolE], "more", true), limit - chosen.size);
-    if (chosen.size < limit) {
+    if (chosen.size < room) take(rank([...poolF, ...poolB, ...poolE], "more", true), room - chosen.size);
+    if (chosen.size < room) {
       const wide = await safeRows(
         "SELECT " + POST_COLS + " FROM posts p JOIN users u ON u.id=p.author_id LEFT JOIN post_stats s ON s.post_id=p.id WHERE " + BASE_WHERE +
         " AND COALESCE(p.audience,'everyone')='everyone' AND (p.privacy IS NULL OR p.privacy='public') ORDER BY p.created_at DESC LIMIT 100", [uid]);
-      take(rank(wide, "wide", true), limit - chosen.size);
+      take(rank(wide, "wide", true), room - chosen.size);
     }
-    if (chosen.size < limit) {
-      take(rank([...poolF, ...poolB, ...poolE], "rewatch", false), limit - chosen.size);
+    if (chosen.size < room) {
+      take(rank([...poolF, ...poolB, ...poolE], "rewatch", false), room - chosen.size);
     }
 
     // order: best first, mixed so the same author/type never repeats too often
-    const ordered = diversify([...chosen.values()].sort((a, b) => b._score - a._score), limit);
+    /* [BOOST-GATE] mix followers / friends / strangers in turns, newest unseen friend and follower posts first */
+    const rr = { friend: [], following: [], stranger: [] };
+    [...chosen.values()].sort((a, b) => b._score - a._score).forEach((p) => { rr[p.source === "friend" ? "friend" : p.source === "following" ? "following" : "stranger"].push(p); });
+    const MIXR = { friend: 0.35, following: 0.40, stranger: 0.25 }, cnt = { friend: 0, following: 0, stranger: 0 }, rrList = [];
+    while (rrList.length < room) {
+      let best = null, bd = -1e9;
+      for (const k of Object.keys(MIXR)) { if (!rr[k].length) continue; const d = MIXR[k] * (rrList.length + 1) - cnt[k]; if (d > bd) { bd = d; best = k; } }
+      if (!best) break;
+      rrList.push(rr[best].shift()); cnt[best]++;
+    }
+    const ordered = diversify(rrList, room);
+    const have = new Set(ordered.map((p) => p.id));
+    const bids = bz.items.map((x) => x.id).filter((id) => !have.has(id));
+    if (bids.length) {
+      const rowsB = await safeRows("SELECT " + POST_COLS + " FROM posts p JOIN users u ON u.id=p.author_id LEFT JOIN post_stats s ON s.post_id=p.id WHERE p.id IN (" + ph(bids.length) + ")", bids);
+      const byId = {}; rowsB.forEach((r) => { byId[r.id] = r; });
+      const bl = bids.map((id) => byId[id]).filter(Boolean).map((p) => ({ ...p, source: "boost" }));
+      bl.forEach((b, i) => { const pos = Math.min(ordered.length, Math.floor(((i + 0.5) * (ordered.length + bl.length)) / bl.length)); ordered.splice(pos, 0, b); });
+    }
+    /* your own new post: shown once at the very top, then never again */
+    if (Number(req.query.offset || 0) === 0) {
+      const mine = await safeRows("SELECT " + POST_COLS + " FROM posts p JOIN users u ON u.id=p.author_id LEFT JOIN post_stats s ON s.post_id=p.id WHERE p.author_id=$1 AND p.deleted_at IS NULL AND (p.status IS NULL OR p.status='published') AND p.created_at >= datetime('now','-3 hours') AND p.id NOT IN (SELECT post_id FROM feed_served WHERE user_id=$1) ORDER BY p.created_at DESC LIMIT 1", [uid]);
+      if (mine.length) ordered.unshift({ ...mine[0], source: "own" });
+    }
 
     // remember what was served + spend the stranger budget
     for (const p of ordered) {
-      const isStranger = !ctx.following.has(p.author_id) && !ctx.friends.has(p.author_id);
+      const isStranger = !ctx.following.has(p.author_id) && !ctx.friends.has(p.author_id) && p.source !== "own";
       try {
         await run("INSERT INTO feed_served (user_id,post_id,source) VALUES ($1,$2,$3) ON CONFLICT(user_id,post_id) DO UPDATE SET served_at=CURRENT_TIMESTAMP, source=$3", [uid, p.id, p.source]);
         await run("INSERT OR IGNORE INTO post_stats (post_id) VALUES ($1)", [p.id]);
