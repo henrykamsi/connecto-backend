@@ -598,6 +598,12 @@ router.post("/hq/posts/:id/restore", adminAuth, wrap(async (req, res) => {
   await audit(req, "POST_RESTORED", "post", req.params.id);
   res.json({ success: true });
 }));
+/* [ADS] dashboard API */
+router.get("/hq/ads", adminAuth, wrap(async (req, res) => { res.json(Object.assign({ success: true }, await require("./ads").admin.summary())); }));
+router.post("/hq/ads/cfg", adminAuth, wrap(async (req, res) => { const A = require("./ads"); const c = await A.saveCfg(req.body || {}); await audit(req, "ADS_SETTINGS", "ads", "settings", req.body); res.json({ success: true, cfg: c }); }));
+router.get("/hq/ads/:id/stats", adminAuth, wrap(async (req, res) => { const r = await require("./ads").admin.stats(req.params.id); if (!r) return res.status(404).json({ success: false, error: "Ad not found." }); res.json(Object.assign({ success: true }, r)); }));
+router.post("/hq/ads", adminAuth, wrap(async (req, res) => { const r = await require("./ads").admin.create(req.body || {}, req.admin && req.admin.id); if (r.error) return res.status(400).json({ success: false, error: r.error }); await audit(req, "AD_CREATED", "ad", r.id, req.body); res.json({ success: true, id: r.id }); }));
+router.post("/hq/ads/:id/status", adminAuth, wrap(async (req, res) => { const ok = await require("./ads").admin.setStatus(req.params.id, String((req.body || {}).status || "")); if (!ok) return res.status(400).json({ success: false, error: "Bad status." }); await audit(req, "AD_STATUS", "ad", req.params.id, req.body); res.json({ success: true }); }));
 router.get("/hq/feed-settings", adminAuth, wrap(async (req, res) => {
   const g = require("./boostgate"); const c = await g.getCfg(true);
   res.json({ success: true, hide_minutes: c.hideMin, never_empty: c.neverEmpty, options: g.HIDE_OPTIONS });
