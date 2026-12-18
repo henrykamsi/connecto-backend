@@ -606,15 +606,36 @@ const SOCIAL_CRITERIA = [
   "The account must have posted a good amount of content.",
   "The account must have at least 10 followers."
 ];
+/* [COUNTRY-MATCH] */
+const normC = (x) => String(x || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, " ").replace(/\bthe\b/g, " ").replace(/\s+/g, " ").trim();
+const C_ALIAS = { "ivory coast": "cote d ivoire", "czech republic": "czechia", "swaziland": "eswatini", "burma": "myanmar", "usa": "united states", "us": "united states", "united states of america": "united states", "uk": "united kingdom", "great britain": "united kingdom", "england": "united kingdom", "uae": "united arab emirates", "holland": "netherlands", "cape verde": "cabo verde", "east timor": "timor leste", "republic of the congo": "congo", "democratic republic of the congo": "dr congo", "korea republic of": "south korea", "republic of korea": "south korea", "turkiye": "turkey" };
+const cKey = (x) => { const k = normC(x); return C_ALIAS[k] || k; };
+function countryKeys(v) {
+  const out = new Set(); const raw = String(v || "").trim(); if (!raw) return out;
+  const parts = [raw]; if (raw.indexOf(",") >= 0) parts.push(raw.split(",").pop());
+  for (const p0 of parts) {
+    const p = p0.trim(); if (!p) continue;
+    out.add(cKey(p));
+    if (/^[A-Za-z]{2}$/.test(p)) { try { const nm = new Intl.DisplayNames(["en"], { type: "region" }).of(p.toUpperCase()); if (nm) out.add(cKey(nm)); } catch (e) { /* ignore */ } }
+  }
+  return out;
+}
+async function countryIsEligible(u) {
+  if (!u) return false;
+  const have = new Set(); [u.country, u.geo_country, u.typed_location].forEach((v) => countryKeys(v).forEach((k) => have.add(k)));
+  if (!have.size) return false;
+  const on = await rows("SELECT name FROM creator_countries");
+  return on.some((r) => have.has(cKey(r.name)));
+}
 async function eligibility(uid) {
   const C = await cfg(), now = Date.now();
-  const u = await one("SELECT created_at, country FROM users WHERE id=$1", [uid]);
+  const u = (await one("SELECT created_at, country, geo_country, typed_location FROM users WHERE id=$1", [uid])) || (await one("SELECT created_at, country FROM users WHERE id=$1", [uid]));
   const ageDays = u ? Math.floor((now - new Date(String(u.created_at).replace(" ", "T") + "Z").getTime()) / DAY) : 0;
   const posts = await originalPostsSince(uid, 0, 20);
   const following = num((await one("SELECT COUNT(*) AS n FROM follows WHERE follower_id=$1", [uid]))?.n);
   const eng = num((await one("SELECT (SELECT COUNT(*) FROM reactions WHERE user_id=$1)+(SELECT COUNT(*) FROM comments WHERE author_id=$1) AS n", [uid]))?.n);
   const secOk = await hasSecurity(uid);
-  const okCountry = !!(u && u.country && (await one("SELECT name FROM creator_countries WHERE lower(name)=lower($1)", [u.country])));
+  const okCountry = await countryIsEligible(u);
   const items = [
     { key: "posts", label: `Post at least ${C.apply_min_posts} original post${C.apply_min_posts > 1 ? "s" : ""}`, met: posts >= C.apply_min_posts, value: posts, need: C.apply_min_posts, hint: "Tap Create post and share something that is really yours.", route: "compose" },
     { key: "age", label: `Account is more than ${C.apply_min_account_days} days old`, met: ageDays >= C.apply_min_account_days, value: ageDays, need: C.apply_min_account_days, hint: `Come back in ${Math.max(0, C.apply_min_account_days - ageDays)} day(s).`, route: null },
@@ -1019,6 +1040,50 @@ function admin(r, H) {
     const since = req.query.scope === "all" ? 0 : weekStart(Date.now(), (await cfg()).tz_offset_min);
     res.json({ success: true, leaderboard: await rows(
       "SELECT l.user_id, SUM(l.amount) AS bx, u.username, u.first_name FROM bx_ledger l JOIN users u ON u.id=l.user_id WHERE l.created_at>=$1 GROUP BY l.user_id ORDER BY bx DESC LIMIT 100", [since]) });
+  });
+  /* [BX-REDUCE] find one person's BX, change it, or reduce everybody's BX (preview first) */
+  function bulkPlan(mode, value, wallets) {
+    const out = []; let total = 0;
+    for (const w of wallets) {
+      const bal = Math.max(0, Math.round(num(w.balance, 0))); if (bal <= 0) continue;
+      let take = 0;
+      if (mode === "zero") take = bal;
+      else if (mode === "percent") take = Math.round(bal * Math.min(100, Math.max(0, value)) / 100);
+      else take = Math.min(bal, Math.max(0, Math.round(value)));
+      if (take > 0) { out.push({ userId: w.user_id, take, after: bal - take }); total += take; }
+    }
+    return { list: out, total };
+  }
+  function givePlan(mode, value, wallets) {
+    const out = []; let total = 0;
+    for (const w of wallets) {
+      const bal = Math.max(0, Math.round(num(w.balance, 0)));
+      const give = mode === "givepercent" ? Math.round(bal * Math.max(0, value) / 100) : Math.round(Math.max(0, value));
+      if (give > 0) { out.push({ userId: w.user_id, take: give, after: bal + give }); total += give; }
+    }
+    return { list: out, total };
+  }
+  get("/hq/creator/bx-find", async (req, res) => {
+    const q = s(req.query.q, 60).replace(/^@/, "").toLowerCase();
+    const u = await one("SELECT id, username, first_name, surname FROM users WHERE lower(username)=$1 LIMIT 1", [q]);
+    if (!u) return res.status(404).json({ success: false, message: "No user with that username." });
+    res.json({ success: true, user: { id: u.id, username: u.username, name: [u.first_name, u.surname].filter(Boolean).join(" ") }, wallet: await balanceOf(u.id) });
+  });
+  post("/hq/creator/bx-bulk", async (req, res) => {
+    const mode = ["amount", "percent", "zero", "give", "givepercent"].indexOf(req.body.mode) >= 0 ? req.body.mode : "amount";
+    const giving = mode === "give" || mode === "givepercent";
+    const value = num(req.body.value, 0);
+    if (mode !== "zero" && !(value > 0)) return res.status(400).json({ success: false, message: "Type a number bigger than 0." });
+    if (mode === "percent" && value > 100) return res.status(400).json({ success: false, message: "A percent cannot be more than 100." });
+    const wallets = giving
+      ? await rows("SELECT u.id AS user_id, COALESCE((SELECT w.balance FROM bx_wallet w WHERE w.user_id=u.id),0) AS balance FROM users u WHERE u.deleted_at IS NULL LIMIT 20000")
+      : await rows("SELECT user_id, balance FROM bx_wallet WHERE balance > 0 LIMIT 20000");
+    const plan = giving ? givePlan(mode, value, wallets) : bulkPlan(mode, value, wallets);
+    if (req.body.dry) return res.json({ success: true, dry: true, users: plan.list.length, total: plan.total });
+    const batch = uuidv4().slice(0, 8); const why = "Admin " + (giving ? "give all: " : "reduce all: ") + s(req.body.reason, 100);
+    let done = 0;
+    for (const x of plan.list) { if (await award(x.userId, giving ? x.take : -x.take, why, "adminbulk:" + batch + ":" + x.userId)) done++; }
+    res.json({ success: true, users: done, total: plan.total });
   });
   post("/hq/creator/bx", async (req, res) => {
     const uid = s(req.body.userId, 80), amt = Math.round(num(req.body.amount, 0));
