@@ -15,6 +15,10 @@ async function auth(req, res, next) {
 
     const token = header.slice(7);
     const payload = jwt.verify(token, env.jwt.secret);
+    /* [ACCOUNT] a device that was logged out cannot keep using its old access token */
+    if (payload.sessionId && global.__revokedSessions && global.__revokedSessions.has(String(payload.sessionId))) {
+      return res.status(401).json({ success: false, error: "Session ended" });
+    }
 
     const result = await query(
       `SELECT
@@ -46,6 +50,10 @@ async function auth(req, res, next) {
     }
 
     const user = result.rows[0];
+
+    if (user.account_status === "deactivated") {
+      return res.status(403).json({ success: false, error: "ACCOUNT_DEACTIVATED", message: "You deactivated your account." });
+    }
 
     if (user.account_status && user.account_status !== "active") {
       return res.status(403).json({
