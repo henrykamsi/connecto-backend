@@ -45,6 +45,14 @@ function authUser(req, res, next) {
   }
 }
 
+/* [ACTIVEDOT] people who switched Active status off: nobody sees them online or their last seen */
+const hiddenActive = (global.__hiddenActive = global.__hiddenActive || new Set());
+(async () => {
+  try { await run('ALTER TABLE users ADD COLUMN hide_active INTEGER DEFAULT 0'); } catch (_) { }
+  try { const r = await query('SELECT id FROM users WHERE hide_active=1'); r.rows.forEach((x) => hiddenActive.add(String(x.id))); } catch (_) { }
+})();
+function visibleOnline(id) { return !hiddenActive.has(String(id)) && realtime.isOnline(String(id)); }
+
 function toIso(v) {
   if (!v) return null;
   const s = String(v);
@@ -278,13 +286,13 @@ router.post('/delivered', authUser, async (req, res) => {
 router.get('/presence/:userId', authUser, async (req, res) => {
   try {
     const id = String(req.params.userId);
-    const online = realtime.isOnline(id);
+    const online = visibleOnline(id);
     let lastSeen = null;
     try {
       const r = await query('SELECT last_seen FROM users WHERE id=$1 LIMIT 1', [id]);
       if (r.rows.length) lastSeen = toIso(r.rows[0].last_seen);
     } catch (_) { }
-    return res.json({ success: true, online, last_seen: lastSeen });
+    return res.json({ success: true, online, last_seen: hiddenActive.has(id) ? null : lastSeen });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });
   }
@@ -302,7 +310,7 @@ router.post('/presence-batch', authUser, async (req, res) => {
     const seen = {};
     rows.forEach(r => { seen[String(r.id)] = toIso(r.last_seen); });
     const presence = {};
-    for (const id of ids) presence[id] = { online: realtime.isOnline(id), last_seen: seen[id] || null };
+    for (const id of ids) presence[id] = { online: visibleOnline(id), last_seen: hiddenActive.has(id) ? null : (seen[id] || null) };
     return res.json({ success: true, presence });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });
@@ -324,11 +332,27 @@ router.get('/conversation/:convId/presence', authUser, async (req, res) => {
       const r = await query('SELECT last_seen FROM users WHERE id=$1 LIMIT 1', [id]);
       if (r.rows.length) lastSeen = toIso(r.rows[0].last_seen);
     } catch (_) { }
-    return res.json({ success: true, userId: id, online: realtime.isOnline(id), last_seen: lastSeen });
+    return res.json({ success: true, userId: id, online: visibleOnline(id), last_seen: hiddenActive.has(id) ? null : lastSeen });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/* [ACTIVEDOT] Active status switch: GET shows it, POST {activeStatus:true|false} changes it */
+router.get('/privacy', authUser, (req, res) => {
+  res.json({ success: true, activeStatus: !hiddenActive.has(req.userId) });
+});
+router.post('/privacy', authUser, async (req, res) => {
+  try {
+    const on = !(req.body && (req.body.activeStatus === false || req.body.activeStatus === 'false' || req.body.activeStatus === 0));
+    if (on) hiddenActive.delete(req.userId); else hiddenActive.add(req.userId);
+    try { await run('UPDATE users SET hide_active=$1 WHERE id=$2', [on ? 0 : 1, req.userId]); } catch (_) { }
+    return res.json({ success: true, activeStatus: on });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });
   }
 });
 
 module.exports = router;
+module.exports.visibleOnline = visibleOnline;
 module.exports.markDeliveredForUser = markDeliveredForUser;
