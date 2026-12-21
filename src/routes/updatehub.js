@@ -226,6 +226,31 @@ router.get('/app/update/download', async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, error: e.message }); }
 });
 
+
+/* GitHub build sends the finished APK here. Needs env UPDATEHUB_CI_KEY on the server. */
+router.post('/app/ci-upload', express.raw({ type: '*/*', limit: '250mb' }), async (req, res) => {
+  try {
+    const want = String(process.env.UPDATEHUB_CI_KEY || '');
+    const got = String(req.headers['x-ci-key'] || '');
+    const a = Buffer.from(want), b = Buffer.from(got);
+    if (!want || a.length !== b.length || !crypto.timingSafeEqual(a, b)) return res.status(401).json({ success: false, error: 'Not allowed.' });
+    const buf = Buffer.isBuffer(req.body) ? req.body : null;
+    const up = await admin.upload(buf, String(req.query.name || 'connecto.apk'));
+    if (up.error) return res.status(400).json({ success: false, error: up.error });
+    await ensure();
+    const vc = parseInt(req.query.versionCode, 10) || up.versionCode || 0;
+    if (!(vc > 0)) return res.status(400).json({ success: false, error: 'No version number.' });
+    const dup = (await query('SELECT id FROM app_releases WHERE version_code=$1 LIMIT 1', [vc])).rows[0];
+    if (dup) return res.json({ success: true, note: 'already exists' });
+    await run(
+      "INSERT INTO app_releases (id, version_code, version_name, title, body, button_text, button_color, button_style, apk_key, apk_size, apk_sha256, status, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'draft',$12)",
+      [uuidv4(), vc, s(req.query.versionName, 40) || up.versionName || String(vc), DEFAULTS.title, DEFAULTS.body, DEFAULTS.button_text, DEFAULTS.button_color, DEFAULTS.button_style, up.key, up.size, up.sha256, nowIso()]
+    );
+    dropCaches();
+    res.json({ success: true, versionCode: vc, size: up.size });
+  } catch (e) { res.status(500).json({ success: false, error: e.message }); }
+});
+
 router.get('/app/hub-ui.js', (req, res) => {
   try {
     const txt = fs.readFileSync(path.join(__dirname, 'updatehub-ui.client.js'), 'utf8');
@@ -364,8 +389,8 @@ const admin = {
     await ensure();
     const vc = parseInt(b.versionCode, 10);
     if (!(vc > 0 && vc < 100000000)) return { error: 'Type the version number (a whole number, like 47).' };
-    const key = s(b.key, 300);
-    if (key.indexOf('app-updates/') !== 0) return { error: 'Upload the APK file first.' };
+    const key = b.testOnly ? '' : s(b.key, 300);
+    if (!b.testOnly && key.indexOf('app-updates/') !== 0) return { error: 'Upload the APK file first (or use Publish test without a file).' };
     const dup = (await query('SELECT id FROM app_releases WHERE version_code=$1 LIMIT 1', [vc])).rows[0];
     if (dup) return { error: 'Version ' + vc + ' was already released. Use a higher version number.' };
     const id = uuidv4();
@@ -377,6 +402,15 @@ const admin = {
     );
     dropCaches();
     return { id };
+  },
+
+  async publishDraft(id) {
+    await ensure();
+    const r = (await query('SELECT id FROM app_releases WHERE id=$1', [id])).rows[0];
+    if (!r) return { error: 'Release not found.' };
+    await run("UPDATE app_releases SET status='live' WHERE id=$1", [id]);
+    dropCaches();
+    return { ok: true };
   },
 
   async editText(id, b) {

@@ -44,7 +44,7 @@
     h += '<div class="lab">Button colour</div><div>' + colorBtns(draft.buttonColor) + '</div>';
     h += '<div class="lab">Button text style</div><div>' + styleBtns(draft.buttonStyle) + '</div>';
     h += '<div class="lab">How it looks in the app</div><div id="uh-prev">' + preview(draft) + '</div>';
-    h += '<div class="acts" style="margin-top:12px"><button class="btn p" data-uh="publish">Publish this version</button></div></div>';
+    h += '<div class="acts" style="margin-top:12px"><button class="btn p" data-uh="publish">Publish this version</button><button class="btn" data-uh="publishtest">Publish test (no file)</button></div><div class="sub">Test publish shows the update box and lets you try locks without uploading anything. The Update button will not download.</div></div>';
 
     h += '<div class="box" style="margin-bottom:14px"><b>2. Restrictions (lock parts of the app for old versions)</b><div class="sub">Pick the parts, type the lowest version that may still use them. Older versions see your message with the Update button.</div>';
     h += '<div class="chk" style="margin-top:8px">' + D.features.map(function (f) {
@@ -58,7 +58,7 @@
     h += '<div class="box"><b>Past versions</b>';
     if (!D.releases.length) h += '<div class="mut" style="margin-top:6px">None yet.</div>';
     D.releases.forEach(function (r) {
-      h += '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-top:1px solid #ffffff14"><div><b>' + esc(r.versionName) + '</b> <span class="mut">(number ' + r.versionCode + ', ' + mb(r.size) + ', ' + esc(String(r.createdAt || '').slice(0, 10)) + ')</span></div><div><button class="btn s" data-uh="edit" data-id="' + esc(r.id) + '">Edit text</button> <button class="btn s d" data-uh="remove" data-id="' + esc(r.id) + '">Remove</button></div></div>';
+      h += '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-top:1px solid #ffffff14"><div><b>' + esc(r.versionName) + '</b> ' + (r.status === 'draft' ? '<span class="bad">ready to publish</span> ' : '') + '<span class="mut">(number ' + r.versionCode + ', ' + mb(r.size) + ', ' + esc(String(r.createdAt || '').slice(0, 10)) + ')</span></div><div>' + (r.status === 'draft' ? '<button class="btn s p" data-uh="golive" data-id="' + esc(r.id) + '">Publish</button> ' : '') + (r.apk === false ? '' : '') + '<button class="btn s" data-uh="edit" data-id="' + esc(r.id) + '">Edit text</button> <button class="btn s d" data-uh="remove" data-id="' + esc(r.id) + '">Remove</button></div></div>';
     });
     h += '</div>';
     root.innerHTML = h;
@@ -100,7 +100,12 @@
     var a = t.getAttribute('data-uh'), v = t.getAttribute('data-v'), id = t.getAttribute('data-id');
     if (a === 'color') { readDraft(); draft.buttonColor = v; paint(); }
     else if (a === 'style') { readDraft(); draft.buttonStyle = v; paint(); }
-    else if (a === 'publish') {
+    else if (a === 'publishtest') {
+      readDraft(); var d2 = JSON.parse(JSON.stringify(draft)); d2.testOnly = true; d2.key = '';
+      C.hq('/update/release', 'POST', d2).then(function () { C.toast('Test version published'); draft = null; load(); }).catch(C.fail);
+    } else if (a === 'golive') {
+      C.hq('/update/release/' + id + '/publish', 'POST', {}).then(function () { C.toast('Published'); load(); }).catch(C.fail);
+    } else if (a === 'publish') {
       readDraft();
       C.hq('/update/release', 'POST', draft).then(function () { C.toast('Published'); draft = null; load(); }).catch(C.fail);
     } else if (a === 'lock') {
