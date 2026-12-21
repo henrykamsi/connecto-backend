@@ -598,6 +598,16 @@ router.post("/hq/posts/:id/restore", adminAuth, wrap(async (req, res) => {
   await audit(req, "POST_RESTORED", "post", req.params.id);
   res.json({ success: true });
 }));
+/* [UPDATEHUB] dashboard API */
+const UH = () => require("./updatehub");
+router.get("/hq/update", adminAuth, wrap(async (req, res) => { res.json(Object.assign({ success: true }, await UH().admin.summary())); }));
+router.post("/hq/update/upload", adminAuth, UH().admin.rawBody, wrap(async (req, res) => { const r = await UH().admin.upload(Buffer.isBuffer(req.body) ? req.body : null, String(req.query.name || "")); if (r.error) return res.status(400).json({ success: false, error: r.error }); await audit(req, "APP_APK_UPLOADED", "app_release", r.key, { size: r.size, versionCode: r.versionCode }); res.json(Object.assign({ success: true }, r)); }));
+router.post("/hq/update/release", adminAuth, wrap(async (req, res) => { const r = await UH().admin.release(req.body || {}, req.admin && req.admin.id); if (r.error) return res.status(400).json({ success: false, error: r.error }); await audit(req, "APP_RELEASE_PUBLISHED", "app_release", r.id, req.body); res.json({ success: true, id: r.id }); }));
+router.post("/hq/update/release/:id/text", adminAuth, wrap(async (req, res) => { const r = await UH().admin.editText(req.params.id, req.body || {}); if (r.error) return res.status(400).json({ success: false, error: r.error }); await audit(req, "APP_RELEASE_TEXT", "app_release", req.params.id, req.body); res.json({ success: true }); }));
+router.post("/hq/update/release/:id/remove", adminAuth, wrap(async (req, res) => { const r = await UH().admin.removeRelease(req.params.id); if (r.error) return res.status(400).json({ success: false, error: r.error }); await audit(req, "APP_RELEASE_REMOVED", "app_release", req.params.id); res.json({ success: true }); }));
+router.post("/hq/update/locks", adminAuth, wrap(async (req, res) => { const b = req.body || {}; const r = await UH().admin.lock(b.features, b.minVersion, b.message); if (r.error) return res.status(400).json({ success: false, error: r.error }); await audit(req, "APP_LOCKED", "app_lock", "locks", b); res.json({ success: true, count: r.count }); }));
+router.post("/hq/update/unlock", adminAuth, wrap(async (req, res) => { const r = await UH().admin.unlock((req.body || {}).features); await audit(req, "APP_UNLOCKED", "app_lock", "locks", req.body); res.json({ success: true, count: r.count }); }));
+router.post("/hq/update/unlock-all", adminAuth, wrap(async (req, res) => { await UH().admin.unlockAll(); await audit(req, "APP_UNLOCKED_ALL", "app_lock", "all"); res.json({ success: true }); }));
 /* [ADS] dashboard API */
 router.get("/hq/ads", adminAuth, wrap(async (req, res) => { res.json(Object.assign({ success: true }, await require("./ads").admin.summary())); }));
 router.post("/hq/ads/cfg", adminAuth, wrap(async (req, res) => { const A = require("./ads"); const c = await A.saveCfg(req.body || {}); await audit(req, "ADS_SETTINGS", "ads", "settings", req.body); res.json({ success: true, cfg: c }); }));
