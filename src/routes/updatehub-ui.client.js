@@ -32,6 +32,7 @@
     h += '<div class="box" style="margin-bottom:14px"><b>Live version</b><div style="margin-top:6px">' + (L ? 'Version <b>' + esc(L.versionName) + '</b> (number ' + L.versionCode + ') ' + mb(L.size) : '<span class="mut">Nothing published yet.</span>') + '</div>' +
       (D.versions.length ? '<div class="sub" style="margin-top:8px">People using the app (last 7 days): ' + D.versions.map(function (v) { return 'v' + v.versionCode + ': <b>' + v.sessions + '</b>'; }).join(' &nbsp; ') + '</div>' : '<div class="sub" style="margin-top:8px">No version numbers received yet. They appear after people open an app that has the Update Hub.</div>') + '</div>';
 
+    h += '<div class="box" style="margin-bottom:14px"><b>Automatic upload from GitHub (optional)</b><div class="sub">Copy this key once and add it in GitHub: your connecto-app repo, Settings, Secrets and variables, Actions, New repository secret. Name: <b>UPDATEHUB_CI_KEY</b>. After that, every green build appears below as ready to publish.</div><input readonly id="uh-ci" value="' + esc(D.ciKey) + '" style="margin-top:8px"><div class="acts" style="margin-top:8px"><button class="btn s" data-uh="copyci">Copy key</button></div></div>';
     h += '<div class="box" style="margin-bottom:14px"><b>1. Publish a new version</b>';
     if (!D.storage) h += '<div class="bad" style="margin:6px 0">File storage (B2) is not set up, uploads will fail.</div>';
     h += '<div class="lab">APK file</div><input type="file" id="uh-file" accept=".apk,application/vnd.android.package-archive">';
@@ -51,7 +52,9 @@
       var lk = D.locks.filter(function (l) { return l.feature === f.key; })[0];
       return '<label style="display:block;margin:5px 0"><input type="checkbox" class="uh-f" value="' + esc(f.key) + '"> ' + esc(f.label) + (lk ? ' <span class="bad" style="font-size:12px">locked below ' + lk.minVersion + '</span>' : '') + '</label>';
     }).join('') + '</div>';
-    h += '<div class="lab">Lock versions older than (number)</div><input id="uh-min" inputmode="numeric" value="' + (L ? L.versionCode : '') + '">';
+    var live = D.releases.filter(function (r) { return r.status !== 'draft'; });
+    h += '<div class="lab">Block every version older than</div><select id="uh-min">' + (live.length ? live.map(function (r) { return '<option value="' + r.versionCode + '"' + (L && r.versionCode === L.versionCode ? ' selected' : '') + '>' + esc(r.versionName) + ' (number ' + r.versionCode + ')' + (L && r.versionCode === L.versionCode ? ' - newest' : '') + '</option>'; }).join('') : '<option value="">Publish a version first</option>') + '</select>';
+    h += '<div id="uh-blk" class="sub" style="margin-top:6px"></div>';
     h += '<div class="lab">Message shown to old versions</div><textarea id="uh-lm" rows="2">' + esc(D.defaults.lockMessage) + '</textarea>';
     h += '<div class="acts" style="margin-top:12px"><button class="btn p" data-uh="lock">Lock selected</button><button class="btn" data-uh="unlock">Unlock selected</button><button class="btn d" data-uh="unlockall">Remove all locks</button></div></div>';
 
@@ -62,11 +65,19 @@
     });
     h += '</div>';
     root.innerHTML = h;
+    blockedLine();
   }
 
   function readDraft() {
     var g = function (id) { var e = document.getElementById(id); return e ? e.value : null; };
     if (g('uh-vc') !== null) { draft.versionCode = g('uh-vc'); draft.versionName = g('uh-vn'); draft.title = g('uh-title'); draft.body = g('uh-body'); draft.buttonText = g('uh-bt'); }
+  }
+  function blockedLine() {
+    var e = document.getElementById('uh-min'), t = document.getElementById('uh-blk'); if (!e || !t) return;
+    var mv = parseInt(e.value, 10) || 0;
+    var hit = D.versions.filter(function (v) { return v.versionCode < mv; });
+    var n = hit.reduce(function (a, v) { return a + v.sessions; }, 0);
+    t.innerHTML = mv ? 'Blocked: versions below ' + mv + (hit.length ? ' - now in use: ' + hit.map(function (v) { return 'v' + v.versionCode + ' (' + v.sessions + ')'; }).join(', ') + ' = ' + n + ' sign-ins' : ' (nobody seen using them in the last 7 days; old apps with no Update Hub count as the oldest)') : '';
   }
   function livePrev() { readDraft(); var p = document.getElementById('uh-prev'); if (p) p.innerHTML = preview(draft); }
 
@@ -100,7 +111,9 @@
     var a = t.getAttribute('data-uh'), v = t.getAttribute('data-v'), id = t.getAttribute('data-id');
     if (a === 'color') { readDraft(); draft.buttonColor = v; paint(); }
     else if (a === 'style') { readDraft(); draft.buttonStyle = v; paint(); }
-    else if (a === 'publishtest') {
+    else if (a === 'copyci') {
+      var ci = document.getElementById('uh-ci'); ci.select(); try { document.execCommand('copy'); C.toast('Key copied'); } catch (_) { C.toast('Select and copy the key'); }
+    } else if (a === 'publishtest') {
       readDraft(); var d2 = JSON.parse(JSON.stringify(draft)); d2.testOnly = true; d2.key = '';
       C.hq('/update/release', 'POST', d2).then(function () { C.toast('Test version published'); draft = null; load(); }).catch(C.fail);
     } else if (a === 'golive') {
@@ -129,7 +142,7 @@
     }
   }
   function onInput(e) { if (e.target && /^uh-(vc|vn|title|body|bt)$/.test(e.target.id)) livePrev(); }
-  function onChange(e) { if (e.target && e.target.id === 'uh-file' && e.target.files[0]) doUpload(e.target.files[0]); }
+  function onChange(e) { if (e.target && e.target.id === 'uh-min') blockedLine(); if (e.target && e.target.id === 'uh-file' && e.target.files[0]) doUpload(e.target.files[0]); }
 
   window.__uhRender = function (r, ctx) {
     C = ctx; root = r;

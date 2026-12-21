@@ -69,10 +69,21 @@ function ensure() {
     ready = (async () => {
       await run("CREATE TABLE IF NOT EXISTS app_releases (id TEXT PRIMARY KEY, version_code INTEGER NOT NULL, version_name TEXT, title TEXT, body TEXT, button_text TEXT, button_color TEXT, button_style TEXT, apk_key TEXT, apk_size INTEGER, apk_sha256 TEXT, status TEXT DEFAULT 'live', created_at TEXT)");
       await run("CREATE TABLE IF NOT EXISTS app_locks (feature TEXT PRIMARY KEY, min_version INTEGER NOT NULL, message TEXT, created_at TEXT)");
+      await run("CREATE TABLE IF NOT EXISTS app_hub_settings (k TEXT PRIMARY KEY, v TEXT)");
       await run("CREATE TABLE IF NOT EXISTS app_session_versions (session_id TEXT PRIMARY KEY, user_id TEXT, version_code INTEGER, updated_at TEXT)");
     })().catch((e) => { ready = null; throw e; });
   }
   return ready;
+}
+
+async function getCiKey() {
+  await ensure();
+  const r = await query("SELECT v FROM app_hub_settings WHERE k='ci_key' LIMIT 1");
+  if (r.rows.length && r.rows[0].v) return String(r.rows[0].v);
+  const k = crypto.randomBytes(24).toString('hex');
+  await run("INSERT INTO app_hub_settings (k, v) VALUES ('ci_key', $1) ON CONFLICT(k) DO NOTHING", [k]);
+  const r2 = await query("SELECT v FROM app_hub_settings WHERE k='ci_key' LIMIT 1");
+  return String(r2.rows[0].v);
 }
 
 function s(v, n) { return String(v == null ? '' : v).trim().slice(0, n); }
@@ -230,7 +241,7 @@ router.get('/app/update/download', async (req, res) => {
 /* GitHub build sends the finished APK here. Needs env UPDATEHUB_CI_KEY on the server. */
 router.post('/app/ci-upload', express.raw({ type: '*/*', limit: '250mb' }), async (req, res) => {
   try {
-    const want = String(process.env.UPDATEHUB_CI_KEY || '');
+    const want = String(process.env.UPDATEHUB_CI_KEY || (await getCiKey()));
     const got = String(req.headers['x-ci-key'] || '');
     const a = Buffer.from(want), b = Buffer.from(got);
     if (!want || a.length !== b.length || !crypto.timingSafeEqual(a, b)) return res.status(401).json({ success: false, error: 'Not allowed.' });
@@ -367,7 +378,8 @@ const admin = {
       features: admin.features(),
       versions: vers.map((v) => ({ versionCode: Number(v.version_code), sessions: Number(v.n) })),
       defaults: { title: DEFAULTS.title, body: DEFAULTS.body, lockMessage: LOCK_MESSAGE, buttonText: DEFAULTS.button_text, buttonColor: DEFAULTS.button_color },
-      storage: b2ok
+      storage: b2ok,
+      ciKey: await getCiKey()
     };
   },
 
