@@ -234,7 +234,7 @@ router.post('/stars/support/init', auth, async (req, res) => {
 
     const pk = packagesOf(S);
     let amount = parseInt(req.body && req.body.amount_ngn, 10);
-    if (!amount) amount = Number(cfg.rows[0].price_ngn) || pk[0];
+    if (!amount) { amount = Number(cfg.rows[0].price_ngn) || pk[0]; if (pk.indexOf(amount) < 0) amount = pk[0]; }
     if (pk.indexOf(amount) < 0) return res.status(400).json({ success: false, error: 'INVALID_AMOUNT', packages: pk });
 
     const feePct = Math.min(Math.max(num(S.stars_fee_pct, 30), 0), 90);
