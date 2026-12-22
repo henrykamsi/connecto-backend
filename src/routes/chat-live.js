@@ -353,6 +353,22 @@ router.post('/privacy', authUser, async (req, res) => {
   }
 });
 
+/* [PUSHMUTE] mute a person's message notifications: POST {senderId, minutes} */
+router.post('/mute', authUser, async (req, res) => {
+  try {
+    const sid = String((req.body && req.body.senderId) || '').trim();
+    let min = parseInt(req.body && req.body.minutes, 10);
+    if (!(min > 0)) min = 5;
+    if (min > 1440) min = 1440;
+    if (!sid) return res.status(400).json({ success: false, error: 'SENDER_REQUIRED' });
+    await run('CREATE TABLE IF NOT EXISTS push_mutes (user_id TEXT, sender_id TEXT, until_ms INTEGER, PRIMARY KEY (user_id, sender_id))');
+    await run('INSERT INTO push_mutes (user_id, sender_id, until_ms) VALUES ($1,$2,$3) ON CONFLICT(user_id, sender_id) DO UPDATE SET until_ms=excluded.until_ms', [req.userId, sid, Date.now() + min * 60000]);
+    return res.json({ success: true, minutes: min });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 module.exports = router;
 module.exports.visibleOnline = visibleOnline;
 module.exports.markDeliveredForUser = markDeliveredForUser;
