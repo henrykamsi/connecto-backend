@@ -330,6 +330,8 @@ app.use(require("./src/routes/adminhub").guard);
 /* [UPDATEHUB] */
 app.use(require("./src/routes/updatehub").gate);
 app.use("/api/v1", require("./src/routes/updatehub").router);
+/* [MONEYCORE] runs before the old money routes so it replaces them safely */
+app.use("/api/v1", require("./src/routes/money").router);
 try { const __acct = require("./src/routes/account"); app.use("/api/v1", __acct.hide); app.use("/api/v1", __acct.router); } catch (e) { console.error("[ACCOUNT] mount failed:", e.message); } /* [ACCOUNT] */
 /* [REPORTS-FIX] */
 try { app.use("/api/v1", require("./src/routes/reportsfix").router); } catch (e) { console.error("[REPORTS-FIX] mount failed:", e.message); }
