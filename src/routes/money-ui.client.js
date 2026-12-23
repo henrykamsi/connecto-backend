@@ -56,7 +56,7 @@
     h += '</div>';
 
     h += '<div class="box" style="margin-bottom:14px"><b>Squad (GTCO) keys</b><div class="sub" id="mn-sq">Loading...</div>';
-    h += '<div class="lab">Secret key</div><input id="mn-sk" type="password" autocomplete="off" placeholder="Paste the secret key"><div class="lab">Public key</div><input id="mn-pk" autocomplete="off" placeholder="Paste the public key">';
+    h += '<div class="lab">Secret key</div><input id="mn-sk" type="password" autocomplete="off" placeholder="Paste the secret key"><div class="lab">Public key</div><input id="mn-pk" autocomplete="off" placeholder="Paste the public key"><div class="lab">Merchant ID (needed to pay withdrawals, shown in your Squad dashboard)</div><input id="mn-mid" autocomplete="off" placeholder="Example: SBN1EBZEQ8">';
     h += '<div class="acts" style="margin-top:10px"><button class="btn p" data-mn="sqsave">Save keys</button><button class="btn" data-mn="sqtest">Test connection</button></div><div id="mn-sqres" class="sub" style="margin-top:8px"></div></div>';
     h += '<div class="box" style="margin-bottom:14px"><b>Account lookup</b><div class="sub">Choose a bank and type an account number. Squad shows the account holder name.</div><div class="lab">Bank</div><select id="mn-lb"><option value="">Loading banks...</option></select><div class="lab">Account number</div><input id="mn-la" inputmode="numeric" maxlength="10"><div class="acts" style="margin-top:10px"><button class="btn p" data-mn="lookup">Look up</button></div><div id="mn-lres" style="margin-top:10px;font-weight:700"></div></div>';
     root.innerHTML = h;
@@ -66,7 +66,7 @@
   function loadSquad() {
     C.hq('/money/squad').then(function (j) {
       var e = document.getElementById('mn-sq'); if (!e) return;
-      e.innerHTML = (j.has_secret ? 'Secret key saved: <b>' + esc(j.secret_preview) + '</b>' : '<span class="bad">No secret key saved yet.</span>') + '<br>' + (j.has_public ? 'Public key saved: <b>' + esc(j.public_preview) + '</b>' : 'No public key saved.') + '<br>Mode: <b>' + (j.live ? 'LIVE' : 'SANDBOX') + '</b><br>Webhook address to give Squad:<br><b style="word-break:break-all">' + esc(j.webhook_url) + '</b>' + (j.encryption_ready ? '' : '<br><span class="bad">CONTROL_ENCRYPTION_KEY is missing on Render.</span>');
+      e.innerHTML = (j.has_secret ? 'Secret key saved: <b>' + esc(j.secret_preview) + '</b>' : '<span class="bad">No secret key saved yet.</span>') + '<br>' + (j.has_public ? 'Public key saved: <b>' + esc(j.public_preview) + '</b>' : 'No public key saved.') + '<br>' + (j.has_merchant ? 'Merchant ID saved: <b>' + esc(j.merchant_preview) + '</b>' : 'No Merchant ID saved.') + '<br>Mode: <b>' + (j.live ? 'LIVE' : 'SANDBOX') + '</b><br>Webhook address to give Squad:<br><b style="word-break:break-all">' + esc(j.webhook_url) + '</b>' + (j.encryption_ready ? '' : '<br><span class="bad">CONTROL_ENCRYPTION_KEY is missing on Render.</span>');
     }).catch(function () { });
     C.hq('/money/banks').then(function (j) {
       var s = document.getElementById('mn-lb'); if (!s) return;
@@ -91,7 +91,7 @@
     else if (a === 'manual') act(id, 'manual', 'Mark as paid?', 'Only do this after you really sent the money yourself.');
     else if (a === 'decline') act(id, 'decline', 'Decline this request?', 'The money goes back to the creator wallet.', true);
     else if (a === 'sqsave') {
-      C.hq('/money/squad', 'POST', { secretKey: val('mn-sk'), publicKey: val('mn-pk') }).then(function () { C.toast('Keys saved'); document.getElementById('mn-sk').value = ''; loadSquad(); }).catch(C.fail);
+      C.hq('/money/squad', 'POST', { secretKey: val('mn-sk'), publicKey: val('mn-pk'), merchantId: val('mn-mid') }).then(function () { C.toast('Keys saved'); document.getElementById('mn-sk').value = ''; loadSquad(); }).catch(C.fail);
     } else if (a === 'sqtest') {
       var r1 = document.getElementById('mn-sqres'); r1.textContent = 'Testing...';
       C.hq('/money/squad/test', 'POST', {}).then(function (j) { r1.innerHTML = (j.ok ? '<span style="color:#31A24C">' : '<span class="bad">') + esc(j.message) + '</span>'; loadSquad(); }).catch(C.fail);

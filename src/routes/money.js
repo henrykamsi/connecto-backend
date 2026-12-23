@@ -149,7 +149,7 @@ async function squadVerify(ref) {
   const squad = require('../providers/squad');
   const c = await squad.getSquadCreds();
   if (!c.secretKey) throw new Error('Squad key missing');
-  const base = process.env.SQUAD_ENV === 'live' ? 'https://api-d.squadco.com' : 'https://sandbox-api-d.squadco.com';
+  const base = String(c.secretKey).indexOf('sandbox_') === 0 ? 'https://sandbox-api-d.squadco.com' : 'https://api-d.squadco.com';
   const r = await fetch(base + '/transaction/verify/' + encodeURIComponent(ref), { headers: { Authorization: 'Bearer ' + c.secretKey, accept: 'application/json' } });
   const j = await r.json().catch(() => ({}));
   const d = j.data || {};
@@ -474,8 +474,10 @@ const admin = {
     if (action === 'auto') {
       const u = await run("UPDATE withdrawal_requests SET status='processing' WHERE id=$1 AND status='pending'", [id]);
       if (!u.rowsAffected) return { error: 'This request was already handled.' };
+      let mid = '';
+      try { mid = (await require('../providers/squad').getSquadCreds()).merchantId || ''; } catch (_) { }
       try {
-        await require('../providers/squad').transfer({ bankCode: row.bank_code, accountNumber: row.account_number, accountName: row.account_name, amountKobo: row.amount_ngn * 100, reference: row.squad_reference, narration: 'Connecto wallet withdrawal' });
+        await require('../providers/squad').transfer({ bankCode: row.bank_code, accountNumber: row.account_number, accountName: row.account_name, amountKobo: row.amount_ngn * 100, reference: (mid ? mid + '_' : '') + row.squad_reference, narration: 'Connecto wallet withdrawal' });
       } catch (e) {
         await run("UPDATE withdrawal_requests SET status='pending' WHERE id=$1 AND status='processing'", [id]);
         return { error: 'Squad could not send it: ' + String(e.message).slice(0, 160) + ' (nothing was taken, you can try again or pay manually)' };
@@ -493,7 +495,7 @@ const admin = {
     let c = {};
     try { c = await squad.getSquadCreds(); } catch (_) { }
     const mask = (v) => v ? String(v).slice(0, 6) + '...' + String(v).slice(-3) : '';
-    return { has_secret: !!c.secretKey, has_public: !!c.publicKey, secret_preview: mask(c.secretKey), public_preview: mask(c.publicKey), live: process.env.SQUAD_ENV === 'live', webhook_url: 'https://connecto-backend-luxa.onrender.com/api/v1/payments/webhook', encryption_ready: !!process.env.CONTROL_ENCRYPTION_KEY };
+    return { has_secret: !!c.secretKey, has_public: !!c.publicKey, secret_preview: mask(c.secretKey), public_preview: mask(c.publicKey), live: !!c.secretKey && String(c.secretKey).indexOf('sandbox_') !== 0, has_merchant: !!c.merchantId, merchant_preview: c.merchantId || '', webhook_url: 'https://connecto-backend-luxa.onrender.com/api/v1/payments/webhook', encryption_ready: !!process.env.CONTROL_ENCRYPTION_KEY };
   },
   async squadSave(b) {
     const KEY = process.env.CONTROL_ENCRYPTION_KEY;
@@ -503,7 +505,7 @@ const admin = {
     const crypto = require('crypto');
     const iv = crypto.randomBytes(12);
     const cipher = crypto.createCipheriv('aes-256-gcm', Buffer.from(KEY, 'hex'), iv);
-    const enc = Buffer.concat([cipher.update(JSON.stringify({ secretKey, publicKey, webhookSecret: String((b && b.webhookSecret) || '').trim() }), 'utf8'), cipher.final()]);
+    const enc = Buffer.concat([cipher.update(JSON.stringify({ secretKey, publicKey, webhookSecret: String((b && b.webhookSecret) || '').trim(), merchantId: String((b && b.merchantId) || '').trim() }), 'utf8'), cipher.final()]);
     const blob = Buffer.concat([iv, cipher.getAuthTag(), enc]).toString('base64');
     let cols = [];
     try { cols = (await query("SELECT name FROM pragma_table_info('provider_credentials')")).rows.map((r) => r.name); } catch (_) { }
@@ -521,11 +523,18 @@ const admin = {
     return { ok: true };
   },
   async squadTest() {
+    const squad = require('../providers/squad');
+    let c = {};
+    try { c = await squad.getSquadCreds(); } catch (_) { }
+    if (!c.secretKey) return { ok: false, message: 'No secret key is saved yet. Paste it above and tap Save keys.' };
+    const live = String(c.secretKey).indexOf('sandbox_') !== 0;
+    const base = live ? 'https://api-d.squadco.com' : 'https://sandbox-api-d.squadco.com';
     try {
-      const banks = await require('../providers/squad').getBanks();
-      const n = Array.isArray(banks) ? banks.length : 0;
-      return { ok: true, message: 'Squad accepted your keys and returned ' + n + ' banks.' + (process.env.SQUAD_ENV === 'live' ? ' Mode: LIVE.' : ' Mode: SANDBOX (set SQUAD_ENV=live on Render for real money).') };
-    } catch (e) { return { ok: false, message: String(e.message).slice(0, 220) }; }
+      const r = await fetch(base + '/transaction/verify/connecto-key-test', { headers: { Authorization: 'Bearer ' + c.secretKey, accept: 'application/json' } });
+      let j = {}; try { j = await r.json(); } catch (_) { }
+      if (r.status === 401 || r.status === 403) return { ok: false, message: 'Squad refused this key (' + r.status + '): ' + String(j.message || '').slice(0, 120) + '. Check you copied the SECRET key for ' + (live ? 'LIVE' : 'SANDBOX') + '.' };
+      return { ok: true, message: 'Squad accepted your secret key. Mode: ' + (live ? 'LIVE (real money)' : 'SANDBOX (test money)') + '.' + (c.merchantId ? '' : ' To pay withdrawals through Squad also save your Merchant ID.') };
+    } catch (e) { return { ok: false, message: 'Could not reach Squad: ' + String(e.message).slice(0, 160) }; }
   },
   async banks() {
     const b = await require('../providers/squad').getBanks();

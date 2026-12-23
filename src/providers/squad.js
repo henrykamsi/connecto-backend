@@ -1,10 +1,11 @@
 const crypto = require("crypto");
 
-const SQUAD_BASE = process.env.SQUAD_ENV === "live"
+/* [SQUADFIX] mode comes from the key itself: sandbox keys start with sandbox_ */
+let SQUAD_BASE = process.env.SQUAD_ENV === "live"
   ? "https://api-d.squadco.com"
   : "https://sandbox-api-d.squadco.com";
 
-async function getSquadCreds() {
+async function getSquadCredsRaw() {
   try {
     const { query } = require("../db");
     const r = await query(
@@ -25,7 +26,8 @@ async function getSquadCreds() {
         return {
           secretKey: cred.secretKey || cred.secret_key || "",
           publicKey: cred.publicKey || cred.public_key || "",
-          webhookSecret: cred.webhookSecret || cred.webhook_secret || ""
+          webhookSecret: cred.webhookSecret || cred.webhook_secret || "",
+          merchantId: cred.merchantId || cred.merchant_id || ""
         };
       }
     }
@@ -37,6 +39,12 @@ async function getSquadCreds() {
     publicKey: process.env.SQUAD_PUBLIC_KEY || "",
     webhookSecret: process.env.SQUAD_WEBHOOK_SECRET || ""
   };
+}
+
+async function getSquadCreds() {
+  const c = await getSquadCredsRaw();
+  if (c.secretKey) SQUAD_BASE = String(c.secretKey).indexOf("sandbox_") === 0 ? "https://sandbox-api-d.squadco.com" : "https://api-d.squadco.com";
+  return c;
 }
 
 async function initTransaction({ email, amountKobo, reference, callbackUrl }) {
@@ -69,7 +77,22 @@ async function initTransaction({ email, amountKobo, reference, callbackUrl }) {
   return data.data?.checkout_url || null;
 }
 
+/* Squad has no bank-list call. These are the banks Connecto pays to (NIP codes). */
+const PAYOUT_BANKS = [
+  { code: "100004", name: "OPay" },
+  { code: "100033", name: "PalmPay" },
+  { code: "000004", name: "United Bank for Africa (UBA)" },
+  { code: "000016", name: "First Bank of Nigeria" },
+  { code: "000014", name: "Access Bank" },
+  { code: "000007", name: "Fidelity Bank" },
+  { code: "090405", name: "Moniepoint MFB" },
+  { code: "000013", name: "Guaranty Trust Bank (GTCO)" }
+];
 async function getBanks() {
+  return PAYOUT_BANKS.slice();
+}
+
+async function getBanksUnused() {
   const creds = await getSquadCreds();
   if (!creds.secretKey) throw new Error("SQUAD_SECRET_KEY not configured");
 
@@ -92,13 +115,14 @@ async function lookupAccount(bankCode, accountNumber) {
   const creds = await getSquadCreds();
   if (!creds.secretKey) throw new Error("SQUAD_SECRET_KEY not configured");
 
-  const url = SQUAD_BASE + "/payout/account/lookup?bank_code=" + encodeURIComponent(bankCode) + "&account_number=" + encodeURIComponent(accountNumber);
-  const resp = await fetch(url, {
-    method: "GET",
+  const resp = await fetch(SQUAD_BASE + "/payout/account/lookup", {
+    method: "POST",
     headers: {
       "Authorization": "Bearer " + creds.secretKey,
+      "Content-Type": "application/json",
       "accept": "application/json"
-    }
+    },
+    body: JSON.stringify({ bank_code: String(bankCode), account_number: String(accountNumber) })
   });
 
   const data = await resp.json();
