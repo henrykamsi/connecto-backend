@@ -544,7 +544,7 @@ const admin = {
     acc = String(acc || '').replace(/\D/g, '');
     if (!bankCode || acc.length !== 10) return { error: 'Pick a bank and type a 10 digit account number.' };
     try { const r = await require('../providers/squad').lookupAccount(bankCode, acc); return { ok: true, account_name: r.account_name || '' }; }
-    catch (e) { return { error: 'Squad could not find it: ' + String(e.message).slice(0, 160) }; }
+    catch (e) { return { error: String(e.message).slice(0, 500) }; }
   },
   async block(userId, feature, on, reason) {
     await ensure();

@@ -125,9 +125,13 @@ async function lookupAccount(bankCode, accountNumber) {
     body: JSON.stringify({ bank_code: String(bankCode), account_number: String(accountNumber) })
   });
 
-  const data = await resp.json();
+  /* [LOOKUPMSG] show exactly what Squad answered, so it can be sent to Squad support */
+  let data = {}; let rawText = "";
+  try { rawText = await resp.text(); data = JSON.parse(rawText); } catch (e) { data = { message: rawText.slice(0, 160) }; }
   if (!resp.ok || !data.success) {
-    throw new Error("Squad lookup failed: " + JSON.stringify(data).slice(0, 200));
+    const mode = SQUAD_BASE.indexOf("sandbox") >= 0 ? "SANDBOX" : "LIVE";
+    const code = (String(data.message || "").match(/\d{5,}/) || [""])[0];
+    throw new Error("Squad said HTTP " + resp.status + (code ? ", error " + code : "") + ": " + String(data.message || "no message").slice(0, 120) + " | mode " + mode + " | POST " + SQUAD_BASE + "/payout/account/lookup | merchant " + (creds.merchantId || "not saved") + " | bank " + bankCode);
   }
   return { account_name: data.data?.account_name || data.data?.accountName || "" };
 }
