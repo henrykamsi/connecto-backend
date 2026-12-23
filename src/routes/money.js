@@ -486,6 +486,57 @@ const admin = {
     }
     return { error: 'Unknown action.' };
   },
+
+  /* ---------- Squad keys, test and account lookup ---------- */
+  async squadStatus() {
+    const squad = require('../providers/squad');
+    let c = {};
+    try { c = await squad.getSquadCreds(); } catch (_) { }
+    const mask = (v) => v ? String(v).slice(0, 6) + '...' + String(v).slice(-3) : '';
+    return { has_secret: !!c.secretKey, has_public: !!c.publicKey, secret_preview: mask(c.secretKey), public_preview: mask(c.publicKey), live: process.env.SQUAD_ENV === 'live', webhook_url: 'https://connecto-backend-luxa.onrender.com/api/v1/payments/webhook', encryption_ready: !!process.env.CONTROL_ENCRYPTION_KEY };
+  },
+  async squadSave(b) {
+    const KEY = process.env.CONTROL_ENCRYPTION_KEY;
+    if (!KEY) return { error: 'CONTROL_ENCRYPTION_KEY is not set on Render, so keys cannot be stored safely.' };
+    const secretKey = String((b && b.secretKey) || '').trim(), publicKey = String((b && b.publicKey) || '').trim();
+    if (!secretKey) return { error: 'Type the secret key.' };
+    const crypto = require('crypto');
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', Buffer.from(KEY, 'hex'), iv);
+    const enc = Buffer.concat([cipher.update(JSON.stringify({ secretKey, publicKey, webhookSecret: String((b && b.webhookSecret) || '').trim() }), 'utf8'), cipher.final()]);
+    const blob = Buffer.concat([iv, cipher.getAuthTag(), enc]).toString('base64');
+    let cols = [];
+    try { cols = (await query("SELECT name FROM pragma_table_info('provider_credentials')")).rows.map((r) => r.name); } catch (_) { }
+    if (!cols.length) return { error: 'The credentials table was not found.' };
+    const ex = (await query("SELECT id FROM provider_credentials WHERE category='payments' AND provider='squad' LIMIT 1")).rows[0];
+    try {
+      if (ex) {
+        await run('UPDATE provider_credentials SET credentials_enc=$1, is_active=1 WHERE id=$2', [blob, ex.id]);
+      } else {
+        const row = { id: uuidv4(), category: 'payments', provider: 'squad', label: 'Squad (GTCO)', credentials_enc: blob, is_active: 1, is_primary: 1, priority: 1 };
+        const names = Object.keys(row).filter((k) => cols.indexOf(k) >= 0);
+        await run('INSERT INTO provider_credentials (' + names.join(',') + ') VALUES (' + names.map((_, i) => '$' + (i + 1)).join(',') + ')', names.map((k) => row[k]));
+      }
+    } catch (e) { return { error: 'Could not save: ' + String(e.message).slice(0, 160) }; }
+    return { ok: true };
+  },
+  async squadTest() {
+    try {
+      const banks = await require('../providers/squad').getBanks();
+      const n = Array.isArray(banks) ? banks.length : 0;
+      return { ok: true, message: 'Squad accepted your keys and returned ' + n + ' banks.' + (process.env.SQUAD_ENV === 'live' ? ' Mode: LIVE.' : ' Mode: SANDBOX (set SQUAD_ENV=live on Render for real money).') };
+    } catch (e) { return { ok: false, message: String(e.message).slice(0, 220) }; }
+  },
+  async banks() {
+    const b = await require('../providers/squad').getBanks();
+    return { banks: (Array.isArray(b) ? b : []).map((x) => ({ code: x.code || x.bank_code, name: x.name || x.bank_name })).filter((x) => x.code && x.name) };
+  },
+  async lookup(bankCode, acc) {
+    acc = String(acc || '').replace(/\D/g, '');
+    if (!bankCode || acc.length !== 10) return { error: 'Pick a bank and type a 10 digit account number.' };
+    try { const r = await require('../providers/squad').lookupAccount(bankCode, acc); return { ok: true, account_name: r.account_name || '' }; }
+    catch (e) { return { error: 'Squad could not find it: ' + String(e.message).slice(0, 160) }; }
+  },
   async block(userId, feature, on, reason) {
     await ensure();
     if (['stars', 'adrev'].indexOf(feature) < 0) return { error: 'Pick Stars or Ad Revenue.' };
