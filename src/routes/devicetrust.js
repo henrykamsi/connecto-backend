@@ -79,6 +79,7 @@ function ensureTables() {
            request_id TEXT PRIMARY KEY, code_hash TEXT NOT NULL, expires_at INTEGER NOT NULL,
            attempts INTEGER NOT NULL DEFAULT 0, sends INTEGER NOT NULL DEFAULT 0, last_sent INTEGER NOT NULL DEFAULT 0)`
       );
+      await run("CREATE TABLE IF NOT EXISTS device_force_verify (user_id TEXT PRIMARY KEY, set_ms INTEGER NOT NULL)"); /* [FORCEVERIFY] */
       for (const col of ["second_ok INTEGER DEFAULT 0", "resends INTEGER DEFAULT 0", "step_tries INTEGER DEFAULT 0", "last_sent INTEGER DEFAULT 0"]) {
         try { await run("ALTER TABLE device_requests ADD COLUMN " + col); } catch (e) { /* already there */ }
       }
@@ -165,12 +166,15 @@ function gate(req, res, next) {
 
         // Old app versions send no device id. They cannot be verified, so for now they log in normally
         // (set DEVICE_REQUIRE_ID=on later, once everybody has updated the app).
-        if (d.id.startsWith("anon:") && String(process.env.DEVICE_REQUIRE_ID || "off").toLowerCase() !== "on") {
+        /* [FORCEVERIFY] the dashboard "log out + forget devices" marks the account: the next login must prove it is the owner */
+        const fvRow = await query("SELECT 1 FROM device_force_verify WHERE user_id=$1", [userId]);
+        let forced = fvRow.rows.length > 0;
+        if (d.id.startsWith("anon:") && !forced && String(process.env.DEVICE_REQUIRE_ID || "off").toLowerCase() !== "on") {
           return orig(body);
         }
 
         const mine = await query("SELECT last_seen FROM trusted_devices WHERE user_id=$1 AND device_id=$2", [userId, d.id]);
-        if (mine.rows.length && Number(mine.rows[0].last_seen) >= trustCut) {
+        if (!forced && mine.rows.length && Number(mine.rows[0].last_seen) >= trustCut) {
           await touchTrusted(userId, d, null);
           return orig(body);
         }
@@ -180,7 +184,13 @@ function gate(req, res, next) {
           [userId, d.id, trustCut]
         );
         const approvers = Number((others.rows[0] && others.rows[0].c) || 0);
-        if (approvers === 0) {
+        if (forced && approvers === 0) {
+          /* nobody can approve: the owner must pass a security step. If the account has none, do not lock it out. */
+          let has = false;
+          try { const m = await require("./batch2").methods(userId); has = !!(m && (m.twofa || m.recoveryCode || m.securityQuestion)); } catch (e) { has = false; }
+          if (!has) { await run("DELETE FROM device_force_verify WHERE user_id=$1", [userId]); forced = false; }
+        }
+        if (approvers === 0 && !forced) {
           // first device, or nobody left who could approve: normal login
           const loc = await locate(d.ip);
           await touchTrusted(userId, d, loc);
@@ -227,7 +237,8 @@ function gate(req, res, next) {
           requestId,
           pollToken,
           expiresIn: Math.floor(REQUEST_TTL_MS / 1000),
-          message: "Request sent. Approve this login from a device you already use."
+          forcedVerify: forced,
+          message: forced ? "For your safety, confirm it is you. Use \"I can't access this device\" and answer your security question, recovery code or authenticator code." : "Request sent. Approve this login from a device you already use."
         });
       })().catch((e) => {
         console.error("[DEVICE] gate error:", e.message);
@@ -269,6 +280,7 @@ router.post("/auth/device-approval/poll", async (req, res) => {
     if (row.status === "approved" && row.payload_enc) {
       const payload = JSON.parse(decrypt(row.payload_enc));
       await run("UPDATE device_requests SET status='released', payload_enc=NULL WHERE id=$1", [row.id]);
+      await run("DELETE FROM device_force_verify WHERE user_id=$1", [row.user_id]); /* proved it is the owner */
       await touchTrusted(row.user_id, { id: row.device_id, label: row.label, ip: row.ip }, row.location);
       if (Number(row.second_ok) === 1) req._twofaPass = true; /* they just proved it with a security step */
       return res.json(payload);
@@ -550,4 +562,9 @@ router.post("/device-approval/heartbeat", auth, async (req, res) => {
   }
 });
 
-module.exports = { router, gate, decideCore, _test: { encrypt, decrypt, deviceInfo } };
+async function forceVerify(userId) {
+  await ensureTables();
+  await run("INSERT INTO device_force_verify (user_id,set_ms) VALUES ($1,$2) ON CONFLICT(user_id) DO UPDATE SET set_ms=excluded.set_ms", [String(userId), Date.now()]);
+}
+
+module.exports = { router, gate, decideCore, forceVerify, _test: { encrypt, decrypt, deviceInfo } };

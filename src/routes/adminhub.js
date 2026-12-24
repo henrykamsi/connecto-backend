@@ -499,7 +499,9 @@ router.post("/hq/users/:id/force-logout", adminAuth, wrap(async (req, res) => {
   await run("INSERT INTO user_force_logout (user_id, after_ms) VALUES ($1,$2) ON CONFLICT(user_id) DO UPDATE SET after_ms=excluded.after_ms", [id, Date.now()]);
   await rows("UPDATE sessions SET revoked_at=CURRENT_TIMESTAMP WHERE user_id=$1 AND revoked_at IS NULL", [id]);
   let forgot = false;
-  if (req.body && req.body.forgetDevices) { try { await run("DELETE FROM trusted_devices WHERE user_id=$1", [id]); forgot = true; } catch (e) { /* table may differ */ } }
+  if (req.body && req.body.forgetDevices) { try { await run("DELETE FROM trusted_devices WHERE user_id=$1", [id]); forgot = true; } catch (e) { /* table may differ */ }
+    /* [FORCEVERIFY] next login must pass a security step */
+    try { await require("./devicetrust").forceVerify(id); } catch (e) { console.error("[FORCEVERIFY]", e.message); } }
   await audit(req, "USER_FORCE_LOGOUT", "user", id, { forgetDevices: forgot }, await userLabel(id));
   forget(id); res.json({ success: true, forgotDevices: forgot });
 }));
