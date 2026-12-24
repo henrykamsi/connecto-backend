@@ -169,7 +169,7 @@ router.post("/contact", async (req, res) => {
     const id = uuidv4();
     await run("INSERT INTO contact_msgs (id,user_id,email,title,message,ip,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7)", [id, u ? u.id : null, email, title, message, ipOf(req), iso(Date.now())]);
     let emailed = false;
-    const inbox = s(process.env.CONTACT_INBOX, 200);
+    const inbox = s(process.env.CONTACT_INBOX, 200) || (await require("./webhub").getInbox()); /* [WEBHUB] */
     if (inbox && typeof global.__sendBrevoEmail === "function") {
       try {
         const html = '<div style="font-family:Arial,sans-serif;font-size:15px;color:#111"><p><b>New message from the Connecto app</b></p>' +
@@ -372,7 +372,7 @@ function admin(r, d) {
   r.get("/hq/contact-messages", adminAuth, wrap(async (req, res) => {
     await ensureTables();
     const list = await rows("SELECT * FROM contact_msgs ORDER BY created_at DESC LIMIT 200");
-    res.json({ success: true, items: list, unread: list.filter((m) => !m.read_at).length, inboxSet: !!s(process.env.CONTACT_INBOX, 200) });
+    res.json({ success: true, items: list, unread: list.filter((m) => !m.read_at).length, inboxSet: !!(s(process.env.CONTACT_INBOX, 200) || (await require("./webhub").getInbox())) });
   }));
   r.post("/hq/contact-messages/:id/read", adminAuth, wrap(async (req, res) => {
     await ensureTables();

@@ -334,6 +334,8 @@ app.use("/api/v1", require("./src/routes/updatehub").router);
 app.use("/api/v1", require("./src/routes/money").router);
 /* [SOCIALRULES] post rules, hashtags, highlight, tagging */
 app.use("/api/v1", require("./src/routes/socialrules").router);
+/* [WEBHUB] website Security Hub and website control */
+app.use("/api/v1", require("./src/routes/webhub").router);
 try { const __acct = require("./src/routes/account"); app.use("/api/v1", __acct.hide); app.use("/api/v1", __acct.router); } catch (e) { console.error("[ACCOUNT] mount failed:", e.message); } /* [ACCOUNT] */
 /* [REPORTS-FIX] */
 try { app.use("/api/v1", require("./src/routes/reportsfix").router); } catch (e) { console.error("[REPORTS-FIX] mount failed:", e.message); }

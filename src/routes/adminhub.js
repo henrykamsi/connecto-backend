@@ -629,6 +629,9 @@ router.post("/hq/money/squad", adminAuth, wrap(async (req, res) => { const r = a
 router.post("/hq/money/squad/test", adminAuth, wrap(async (req, res) => { res.json(Object.assign({ success: true }, await require("./money").admin.squadTest())); }));
 router.get("/hq/money/banks", adminAuth, wrap(async (req, res) => { try { res.json(Object.assign({ success: true }, await require("./money").admin.banks())); } catch (e) { res.status(400).json({ success: false, error: String(e.message).slice(0, 160) }); } }));
 router.post("/hq/money/lookup", adminAuth, wrap(async (req, res) => { const b = req.body || {}; const r = await require("./money").admin.lookup(b.bank_code, b.account_number); if (r.error) return res.status(400).json({ success: false, error: r.error }); res.json({ success: true, account_name: r.account_name }); }));
+/* [WEBHUB] dashboard API */
+router.get("/hq/web", adminAuth, wrap(async (req, res) => { res.json(Object.assign({ success: true }, await require("./webhub").admin.get())); }));
+router.post("/hq/web/save", adminAuth, wrap(async (req, res) => { const r = await require("./webhub").admin.save(req.body || {}); if (r.error) return res.status(400).json({ success: false, error: r.error }); await audit(req, "WEBSITE_SETTINGS", "website", "settings", {}); res.json({ success: true }); }));
 /* [ADS] dashboard API */
 router.get("/hq/ads", adminAuth, wrap(async (req, res) => { res.json(Object.assign({ success: true }, await require("./ads").admin.summary())); }));
 router.post("/hq/ads/cfg", adminAuth, wrap(async (req, res) => { const A = require("./ads"); const c = await A.saveCfg(req.body || {}); await audit(req, "ADS_SETTINGS", "ads", "settings", req.body); res.json({ success: true, cfg: c }); }));
