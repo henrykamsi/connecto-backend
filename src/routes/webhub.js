@@ -21,6 +21,21 @@ const bcrypt = require('bcryptjs');
 const { query, run } = require('../db');
 
 const router = express.Router();
+/* [WEBHUB-SAFE] every handler answers, even on a crash; database numbers (BigInt) are converted so JSON never throws */
+function safeHandler(h) {
+  return function (req, res, next) {
+    const send = res.json.bind(res);
+    res.json = function (body) {
+      try { return send(JSON.parse(JSON.stringify(body, (k, v) => (typeof v === 'bigint' ? Number(v) : v)))); }
+      catch (e) { console.error('[WEBHUB] json:', e.message); return res.headersSent ? res : res.status(500).type('json').send('{"success":false,"error":"SERVER_ERROR","message":"Server error: could not build the answer."}'); }
+    };
+    Promise.resolve().then(() => h(req, res, next)).catch((e) => {
+      console.error('[WEBHUB]', req.path, e && e.message);
+      if (!res.headersSent) res.status(500).type('json').send(JSON.stringify({ success: false, error: 'SERVER_ERROR', message: 'Server error: ' + String((e && e.message) || e).slice(0, 160) }));
+    });
+  };
+}
+['get', 'post'].forEach((m) => { const o = router[m].bind(router); router[m] = (p, ...h) => o(p, ...h.map(safeHandler)); });
 const DEFAULTS = {
   site_on: '1',
   preview_message: 'The Connecto website is not available right now. You can still sign in to your Security Hub.',
@@ -359,4 +374,3 @@ const admin = {
   }
 };
 module.exports = { router, admin, getInbox, settings };
-
