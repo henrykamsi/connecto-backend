@@ -124,7 +124,8 @@ router.get('/payout/config', auth, wrap(async (req, res) => {
   res.json({
     success: true, on: S.payout_on === '1', banks: parseBanks(S.payout_banks), threshold_ngn: await threshold(),
     fee_pct: num(S.withdraw_fee_pct, 5), balance_ngn: await balanceOf(uid),
-    accounts: have, max_accounts: max, can_add: have < max, email_hint: maskEmail(req.user.email)
+    accounts: have, max_accounts: max, can_add: have < max, email_hint: maskEmail(req.user.email),
+    wallet: await require('./moneyctl').state(uid) /* [MONEYCTL] */
   });
 }));
 
@@ -172,10 +173,13 @@ router.post('/payout/withdraw', auth, async (req, res) => {
     if (!acct) return res.status(404).json({ success: false, error: 'PAYOUT_NOT_FOUND', message: 'Save a payout account first.' });
     const amount = parseInt(b.amount_ngn, 10);
     const th = await threshold();
+    const st = await require('./moneyctl').state(uid); /* [MONEYCTL] */
+    if (st.frozen) return res.status(403).json({ success: false, error: 'UNAVAILABLE', message: 'Currently unavailable.' });
     if (!(amount > 0)) return res.status(400).json({ success: false, error: 'BAD_AMOUNT', message: 'Type the amount.' });
     if (amount < th) return res.status(400).json({ success: false, error: 'BELOW_THRESHOLD', threshold_ngn: th, message: 'The smallest withdrawal is \u20A6' + th + '.' });
     const balance = await balanceOf(uid);
     if (amount > balance) return res.status(400).json({ success: false, error: 'INSUFFICIENT', balance_ngn: balance, message: 'You do not have that much available.' });
+    if (amount > st.payable_ngn) return res.status(400).json({ success: false, error: 'NOT_PAYABLE', payable_ngn: st.payable_ngn, message: 'Only \u20A6' + st.payable_ngn + ' is payable right now.' });
     const pct = Math.min(Math.max(num(S.withdraw_fee_pct, 5), 0), 100);
     const fee = Math.round(amount * pct / 100), net = amount - fee;
     const d = await run('UPDATE wallets SET balance_ngn = balance_ngn - $1, updated_at=CURRENT_TIMESTAMP WHERE user_id=$2 AND balance_ngn >= $1', [amount, uid]);

@@ -333,6 +333,8 @@ app.use("/api/v1", require("./src/routes/updatehub").router);
 /* [MONEYCORE] runs before the old money routes so it replaces them safely */
 /* [PAYOUTS] manual payouts: saved payout account, fee, statuses */
 app.use("/api/v1", require("./src/routes/payouts").router);
+/* [MONEYCTL] money control: add/remove, freeze, not payable, content bonus */
+app.use("/api/v1", require("./src/routes/moneyctl").router);
 app.use("/api/v1", require("./src/routes/money").router);
 /* [SOCIALRULES] post rules, hashtags, highlight, tagging */
 app.use("/api/v1", require("./src/routes/socialrules").router);
