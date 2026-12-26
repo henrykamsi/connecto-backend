@@ -324,7 +324,7 @@ router.post('/ad-revenue/log-view', auth, async (req, res) => {
       const id = uuidv4();
       await run('INSERT INTO ad_revenue_clicks (id, creator_id, visitor_id, counted, amount_ngn) VALUES ($1,$2,$3,$4,$5)', [id, creatorId, me, counted ? 1 : 0, pay]);
       if (counted && pay > 0) await credit(creatorId, pay, 'ad_revenue', 'adrev-' + id, 'Rewarded ad view', num(S.adrev_hold_days, 7), S);
-      return res.json({ success: true, cooldown_seconds: gap });
+      return res.json({ success: true, cooldown_seconds: gap, counted: !!counted, amount_ngn: counted ? pay : 0, hold_days: num(S.adrev_hold_days, 7), message: counted ? (pay > 0 ? 'The creator earned N' + pay + (num(S.adrev_hold_days, 7) > 0 ? ' (available after ' + num(S.adrev_hold_days, 7) + ' days).' : '.') : 'Thanks for watching.') : 'Thanks for watching.' }); /* [PAYOUTS] */
     } finally { viewLock.delete(me); }
   } catch (e) { viewLock.delete(me); res.status(500).json({ success: false, error: e.message }); }
 });
@@ -460,15 +460,16 @@ const admin = {
     if (action === 'decline') {
       const u = await run("UPDATE withdrawal_requests SET status='declined', processed_at=CURRENT_TIMESTAMP WHERE id=$1 AND status='pending'", [id]);
       if (!u.rowsAffected) return { error: 'This request was already handled.' };
-      await run('UPDATE wallets SET balance_ngn = COALESCE(balance_ngn,0) + $1, updated_at=CURRENT_TIMESTAMP WHERE user_id=$2', [row.amount_ngn, row.user_id]);
-      await run('INSERT INTO wallet_transactions (id, user_id, amount_ngn, type, reference, description) VALUES ($1,$2,$3,$4,$5,$6)', [uuidv4(), row.user_id, row.amount_ngn, 'withdrawal_refund', row.squad_reference, 'Withdrawal declined, money returned']);
-      notify('Withdrawal declined', 'Your withdrawal was declined and the money is back in your wallet.');
+      const refund = Math.max(Number(row.amount_ngn) - Number(row.fee_ngn || 0), 0); /* [PAYOUTS] the fee is not refunded */
+      await run('UPDATE wallets SET balance_ngn = COALESCE(balance_ngn,0) + $1, updated_at=CURRENT_TIMESTAMP WHERE user_id=$2', [refund, row.user_id]);
+      await run('INSERT INTO wallet_transactions (id, user_id, amount_ngn, type, reference, description) VALUES ($1,$2,$3,$4,$5,$6)', [uuidv4(), row.user_id, refund, 'withdrawal_refund', row.squad_reference, Number(row.fee_ngn || 0) > 0 ? 'Withdrawal declined: N' + refund + ' returned, the N' + row.fee_ngn + ' charge is not refunded' : 'Withdrawal declined, money returned']);
+      notify('Withdrawal declined', refund > 0 ? 'Your withdrawal was declined. N' + refund + ' is back in your wallet. The charge is not refunded.' : 'Your withdrawal was declined.');
       return { ok: true };
     }
     if (action === 'manual') {
       const u = await run("UPDATE withdrawal_requests SET status='approved', processed_at=CURRENT_TIMESTAMP WHERE id=$1 AND status='pending'", [id]);
       if (!u.rowsAffected) return { error: 'This request was already handled.' };
-      notify('Withdrawal paid', 'Your withdrawal of N' + row.amount_ngn + ' has been paid.');
+      notify('Withdrawal approved', 'Your withdrawal was approved and paid. Open Transaction status to see your receipt.');
       return { ok: true };
     }
     if (action === 'auto') {
