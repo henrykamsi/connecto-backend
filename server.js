@@ -379,6 +379,8 @@ try { app.use("/api/v1", require("./src/routes/signupverify").router); } catch (
 /* [STORIES-ROUTES] */
 try { app.use("/api/v1", require("./src/routes/stories").router); } catch (e) { console.error("[STORIES-ROUTES] mount failed:", e.message); }
 /* [SOCIAL2] */
+/* [SOCIAL3] sharing, unread, saves, fake likes (before social2 so it runs last on the way out) */
+try { app.use("/api/v1", require("./src/routes/social3").router); } catch (e) { console.error("[SOCIAL3] mount failed:", e.message); }
 try { app.use("/api/v1", require("./src/routes/social2").router); } catch (e) { console.error("[SOCIAL2] mount failed:", e.message); }
 /* [FEEDALGO] */
 app.use("/api/v1", require("./src/routes/feedalgo").router);
