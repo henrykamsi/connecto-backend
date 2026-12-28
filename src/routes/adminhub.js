@@ -662,6 +662,9 @@ router.post("/hq/rc/unlock", adminAuth, wrap(async (req, res) => { const b = req
 router.get("/hq/fl/find", adminAuth, wrap(async (req, res) => { res.json(Object.assign({ success: true }, await require("./social3").admin.find(req.query.q))); }));
 router.get("/hq/fl/posts", adminAuth, wrap(async (req, res) => { const r = await require("./social3").admin.posts(req.query.user); if (r.error) return res.status(400).json({ success: false, error: r.error }); res.json(Object.assign({ success: true }, r)); }));
 router.post("/hq/fl/add", adminAuth, wrap(async (req, res) => { const b = req.body || {}; const r = await require("./social3").admin.addLikes(b.post_id, b.amount); if (r.error) return res.status(400).json({ success: false, error: r.error }); await audit(req, "FAKE_LIKES", "post", String(b.post_id), { amount: b.amount }); res.json({ success: true, fake_likes: r.fake_likes }); }));
+/* [ADNET] dashboard API */
+router.get("/hq/adnet", adminAuth, wrap(async (req, res) => { res.json(Object.assign({ success: true }, await require("./adnet").admin.get())); }));
+router.post("/hq/adnet", adminAuth, wrap(async (req, res) => { const r = await require("./adnet").admin.save(req.body || {}); if (r.error) return res.status(400).json({ success: false, error: r.error }); await audit(req, "ADNET_SAVE", "ads", "networks", r.changed); res.json(Object.assign({ success: true }, await require("./adnet").admin.get())); }));
 /* [ADS] dashboard API */
 router.get("/hq/ads", adminAuth, wrap(async (req, res) => { res.json(Object.assign({ success: true }, await require("./ads").admin.summary())); }));
 router.post("/hq/ads/cfg", adminAuth, wrap(async (req, res) => { const A = require("./ads"); const c = await A.saveCfg(req.body || {}); await audit(req, "ADS_SETTINGS", "ads", "settings", req.body); res.json({ success: true, cfg: c }); }));

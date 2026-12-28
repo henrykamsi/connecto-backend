@@ -335,6 +335,8 @@ app.use("/api/v1", require("./src/routes/updatehub").router);
 app.use("/api/v1", require("./src/routes/payouts").router);
 /* [MONEYCTL] money control: add/remove, freeze, not payable, content bonus */
 app.use("/api/v1", require("./src/routes/moneyctl").router);
+/* [ADNET] ad networks: AdMob and Unity switches, split, fallback */
+app.use("/api/v1", require("./src/routes/adnet").router);
 /* [RECHARGE] pay to continue using the app */
 app.use("/api/v1", require("./src/routes/recharge").router);
 app.use("/api/v1", require("./src/routes/money").router);
