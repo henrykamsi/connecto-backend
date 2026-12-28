@@ -20,8 +20,8 @@ const NETS = ['admob', 'unity'];
 const DEFAULTS = {
   admob_on: '1', unity_on: '1', admob_pct: '70', fallback: '1',
   interstitial_admob_pct: '', rewarded_admob_pct: '', banner_admob_pct: '',
-  unity_game_id: '', unity_test_mode: '0',
-  unity_banner_id: 'Banner_Android', unity_interstitial_id: 'Interstitial_Android', unity_rewarded_id: 'Rewarded_Android'
+  unity_game_id: '6046398', unity_test_mode: '1',
+  unity_banner_id: 'Banner', unity_interstitial_id: 'Inter', unity_rewarded_id: 'Rewared'
 };
 
 let ready = null;
