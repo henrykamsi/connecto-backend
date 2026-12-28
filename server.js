@@ -337,6 +337,8 @@ app.use("/api/v1", require("./src/routes/payouts").router);
 app.use("/api/v1", require("./src/routes/moneyctl").router);
 /* [ADNET] ad networks: AdMob and Unity switches, split, fallback */
 app.use("/api/v1", require("./src/routes/adnet").router);
+/* [CDN] Gcore CDN page */
+app.use("/api/v1", require("./src/routes/cdnhub").router);
 /* [RECHARGE] pay to continue using the app */
 app.use("/api/v1", require("./src/routes/recharge").router);
 app.use("/api/v1", require("./src/routes/money").router);

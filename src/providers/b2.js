@@ -87,6 +87,7 @@ async function upload(key, body, contentType) {
 }
 
 async function signedDownload(key, seconds = 900) {
+  try { const __cdn = await require('./cdn').urlFor(key); if (__cdn) return __cdn; } catch (_) { } /* [CDN] */
   const creds = await getB2Creds();
   if (!creds.endpoint || !creds.keyId) throw new Error('B2 is not configured');
   const s3 = makeClient(creds);
