@@ -1310,6 +1310,80 @@ router.post("/credentials/:id/test", controlAuth, async (req, res) => {
  * PROVIDER TEST IMPLEMENTATIONS
  * ==========================================================================*/
 
+/* [KEYTEST] real storage check: signs a request and talks to the bucket */
+async function storageProbe(credentials) {
+  const ep = String(credentials.endpoint || "").replace(/^https?:\/\//, "").replace(/\/+$/, "");
+  const bucket = String(credentials.bucket || "");
+  const keyId = String(credentials.keyId || credentials.accessKeyId || "");
+  const secret = String(credentials.applicationKey || credentials.secretAccessKey || "");
+  let region = String(credentials.region || "");
+  if (!region) { const m = ep.match(/s3\.([^.]+)\.backblazeb2\.com/); region = m ? m[1] : "auto"; }
+  const spaces = [["Key ID", keyId], ["Application key", secret], ["Bucket", bucket], ["Endpoint", ep], ["Region", region]]
+    .filter(([, v]) => v !== v.trim()).map(([n]) => n);
+  const enc = (s) => encodeURIComponent(s).replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+  const hm = (k, d) => crypto.createHmac("sha256", k).update(d).digest();
+  const sha = (d) => crypto.createHash("sha256").update(d).digest("hex");
+  const decodeXml = (s) => String(s || "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'");
+  async function call(path, query, extra) {
+    const amz = new Date().toISOString().replace(/[:-]|\.\d{3}/g, "");
+    const date = amz.slice(0, 8);
+    const empty = sha("");
+    const hd = Object.assign({ host: ep, "x-amz-content-sha256": empty, "x-amz-date": amz }, extra || {});
+    const names = Object.keys(hd).map((n) => n.toLowerCase()).sort();
+    const low = {};
+    Object.keys(hd).forEach((n) => { low[n.toLowerCase()] = String(hd[n]).trim(); });
+    const canonPath = path.split("/").map((s) => enc(s)).join("/");
+    const canonQuery = (query || "").split("&").filter(Boolean).map((p) => { const i = p.indexOf("="); return i < 0 ? [p, ""] : [p.slice(0, i), p.slice(i + 1)]; })
+      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).map((p) => p[0] + "=" + p[1]).join("&");
+    const creq = ["GET", canonPath, canonQuery, names.map((n) => n + ":" + low[n] + "\n").join(""), names.join(";"), empty].join("\n");
+    const scope = date + "/" + region + "/s3/aws4_request";
+    const sts = ["AWS4-HMAC-SHA256", amz, scope, sha(creq)].join("\n");
+    const kk = hm(hm(hm(hm("AWS4" + secret, date), region), "s3"), "aws4_request");
+    const sig = crypto.createHmac("sha256", kk).update(sts).digest("hex");
+    const headers = {};
+    Object.keys(hd).forEach((n) => { if (n.toLowerCase() !== "host") headers[n] = hd[n]; });
+    headers.Authorization = "AWS4-HMAC-SHA256 Credential=" + keyId + "/" + scope + ", SignedHeaders=" + names.join(";") + ", Signature=" + sig;
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), 12000);
+    try {
+      const r = await fetch("https://" + ep + canonPath + (canonQuery ? "?" + canonQuery : ""), { method: "GET", headers, signal: ctl.signal });
+      const body = await r.text();
+      return { status: r.status, body };
+    } finally { clearTimeout(t); }
+  }
+  let list;
+  try {
+    list = await call("/" + bucket, "list-type=2&max-keys=200", {});
+  } catch (e) {
+    return { ok: false, message: "Could not reach " + ep + ": " + (e.name === "AbortError" ? "no answer in 12 seconds" : e.message) };
+  }
+  if (list.status !== 200) {
+    const code = ((list.body.match(/<Code>(.*?)<\/Code>/) || [])[1]) || "";
+    const msg = decodeXml((list.body.match(/<Message>(.*?)<\/Message>/) || [])[1]);
+    let why = "Storage said no.";
+    if (code === "InvalidAccessKeyId") why = "This Key ID is not valid. It was deleted, expired, or typed wrong. Make a new key in Backblaze and save it here.";
+    else if (code === "SignatureDoesNotMatch") why = "The Key ID exists but the Application key (secret) is wrong, or the region is wrong.";
+    else if (code === "NoSuchBucket") why = "The bucket name is wrong or this key cannot see it.";
+    else if (code === "AccessDenied" || list.status === 403) why = "The key is not allowed to open this bucket, or Backblaze limits (caps) are used up for today.";
+    else if (list.status === 404) why = "Not found. Check the endpoint and the bucket name.";
+    const sp = spaces.length ? " Remove the extra space or new line at the start or end of: " + spaces.join(", ") + "." : "";
+    return { ok: false, message: why + sp + " (HTTP " + list.status + (code ? ", " + code : "") + (msg ? ": " + msg : "") + ")", metadata: { status: list.status, code } };
+  }
+  const keys = [...list.body.matchAll(/<Key>(.*?)<\/Key>/g)].map((m) => decodeXml(m[1]));
+  const vid = keys.filter((k) => /\.(mp4|m4v|mov|webm|3gp|mkv)$/i.test(k) && !k.startsWith("chat/")).pop();
+  const pick = vid || keys.filter((k) => !k.startsWith("chat/")).pop() || "";
+  if (!pick) return { ok: true, message: "Connected. The key works and the bucket is reachable (no files in it yet to test a download).", metadata: { files: keys.length } };
+  try {
+    const g = await call("/" + bucket + "/" + pick, "", { Range: "bytes=0-1023" });
+    if (g.status === 200 || g.status === 206) return { ok: true, message: "Connected. The key works, the bucket is reachable and a file was downloaded (HTTP " + g.status + ").", metadata: { files: keys.length, status: g.status } };
+    const code = ((g.body.match(/<Code>(.*?)<\/Code>/) || [])[1]) || "";
+    const msg = decodeXml((g.body.match(/<Message>(.*?)<\/Message>/) || [])[1]);
+    return { ok: false, message: "The key can open the bucket but could not download a file (HTTP " + g.status + (code ? ", " + code : "") + (msg ? ": " + msg : "") + "). If Backblaze caps are used up, raise them in Caps and Alerts.", metadata: { status: g.status, code } };
+  } catch (e) {
+    return { ok: false, message: "The key can open the bucket but the download failed: " + e.message };
+  }
+}
+
 async function testProvider(category, provider, credentials) {
   try {
     if (category === "email" && provider === "brevo") {
@@ -1365,13 +1439,13 @@ async function testProvider(category, provider, credentials) {
       };
     }
 
-    if (category === "storage" && provider === "b2") {
-      const needed = ["endpoint", "region", "bucket", "keyId", "applicationKey"];
+    if (category === "storage" && ["b2", "s3", "r2", "wasabi"].includes(provider)) {
+      const needed = ["endpoint", "bucket", "keyId", "applicationKey"];
       const missing = needed.filter(k => !credentials[k]);
       if (missing.length) {
         return { ok: false, message: `Missing: ${missing.join(", ")}` };
       }
-      return { ok: true, message: "B2 credentials present (connection tested on first use)" };
+      return await storageProbe(credentials);
     }
 
     if (category === "push" && provider === "fcm") {

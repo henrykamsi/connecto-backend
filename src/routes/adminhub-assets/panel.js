@@ -832,16 +832,17 @@
   /* ---------------- credentials ---------------- */
   var CFIELDS = { email: ['apiKey', 'senderEmail', 'senderName'], storage: ['keyId', 'applicationKey', 'bucket', 'endpoint', 'region'], push: ['projectId', 'clientEmail', 'privateKey'], database: ['url', 'authToken'] };
   var CPROV = { email: ['brevo', 'smtp', 'mailgun', 'postmark', 'sendgrid'], storage: ['b2', 's3', 'r2', 'wasabi', 'imgbb', 'local'], push: ['fcm'], database: ['turso', 'postgres', 'mysql', 'sqlite'] };
+  var CLABEL = { keyId: 'Key ID', applicationKey: 'Application key', bucket: 'Bucket name', endpoint: 'Endpoint (example: https://s3.us-east-005.backblazeb2.com)', region: 'Region (example: us-east-005)' };
   function vCreds() {
     Promise.all([ctl('/credentials'), hq('/env-status')]).then(function (rs) {
-      var list = rs[0].credentials || [], env = rs[1], h = '<div class="sub" style="margin-bottom:10px">Providers you can switch between. The main one is used first; if it fails, the next active one takes over. Secrets are stored encrypted and never shown again.</div>';
+      var list = rs[0].credentials || [], env = rs[1], h = '<div class="sub" style="margin-bottom:10px">Providers you can switch between. The main one is used first; if it fails, the next active one takes over. Secrets are stored encrypted. Storage keys can be viewed and copied with Show keys. The main storage key is the bucket the app reads and writes, so do not switch it unless your old files are in that bucket too.</div>';
       ['email', 'storage', 'push', 'database'].forEach(function (c) {
         var g = env.groups.filter(function (x) { return x.category === c; })[0];
-        h += '<h2>' + c + '</h2><div class="box"><div class="sub">In the server environment (Render): ' + (g ? g.vars.map(function (v) { return '<span class="tag ' + (v.set ? 'g' : '') + '">' + esc(v.name) + (v.set ? ' ' + esc(v.preview) : ' not set') + '</span>'; }).join('') : '') + '</div><div class="acts"><button class="btn p s" data-act="cred-env" data-c="' + c + '">Add from environment</button><button class="btn s" data-act="cred-new" data-c="' + c + '">Add manually</button></div></div>';
+        h += '<h2>' + c + '</h2><div class="box"><div class="sub">In the server environment (Render): ' + (g ? g.vars.map(function (v) { return '<span class="tag ' + (v.set ? 'g' : '') + '">' + esc(v.name) + (v.set ? ' ' + esc(v.preview) : ' not set') + '</span>'; }).join('') : '') + '</div><div class="acts"><button class="btn p s" data-act="cred-env" data-c="' + c + '">Add from environment</button><button class="btn s" data-act="cred-new" data-c="' + c + '">' + (c === 'storage' ? 'Add another storage key' : 'Add manually') + '</button></div></div>';
         var items = list.filter(function (x) { return x.category === c; });
         h += items.map(function (x) {
           var b = 'data-id="' + esc(x.id) + '"';
-          return '<div class="row"><div class="rowtop"><div><div class="name">' + esc(x.label) + ' <span class="tag b">' + esc(x.provider) + '</span>' + (x.is_primary ? '<span class="tag g">main</span>' : '') + (x.is_active ? '' : '<span class="tag r">off</span>') + (x.last_test_ok == null ? '' : x.last_test_ok ? '<span class="tag g">test ok</span>' : '<span class="tag r">test failed</span>') + '</div><div class="sub">priority ' + esc(x.priority) + ' · used ' + n(x.used_total) + ' times' + (x.last_error ? ' · ' + esc(x.last_error) : '') + (x.last_test_message ? ' · ' + esc(x.last_test_message) : '') + '</div></div></div><div class="acts"><button class="btn s" data-act="cred-test" ' + b + '>Test</button>' + (x.is_primary ? '' : '<button class="btn s" data-act="cred-primary" ' + b + '>Make main</button>') + (x.is_active ? '<button class="btn s" data-act="cred-off" ' + b + '>Switch off</button>' : '<button class="btn s" data-act="cred-on" ' + b + '>Switch on</button>') + '<button class="btn d s" data-act="cred-del" ' + b + '>Delete</button></div></div>';
+          return '<div class="row"><div class="rowtop"><div><div class="name">' + esc(x.label) + ' <span class="tag b">' + esc(x.provider) + '</span>' + (x.is_primary ? '<span class="tag g">main</span>' : '') + (x.is_active ? '' : '<span class="tag r">off</span>') + (x.last_test_ok == null ? '' : x.last_test_ok ? '<span class="tag g">test ok</span>' : '<span class="tag r">test failed</span>') + '</div><div class="sub">priority ' + esc(x.priority) + ' · used ' + n(x.used_total) + ' times' + (x.last_error ? ' · ' + esc(x.last_error) : '') + (x.last_test_message ? ' · ' + esc(x.last_test_message) : '') + '</div></div></div><div class="acts"><button class="btn s" data-act="cred-test" ' + b + '>Test</button>' + (c === 'storage' ? '<button class="btn s" data-act="cred-show" ' + b + '>Show keys</button>' : '') + (x.is_primary ? '' : '<button class="btn s" data-act="cred-primary" ' + b + '>Make main</button>') + (x.is_active ? '<button class="btn s" data-act="cred-off" ' + b + '>Switch off</button>' : '<button class="btn s" data-act="cred-on" ' + b + '>Switch on</button>') + '<button class="btn d s" data-act="cred-del" ' + b + '>Delete</button></div></div>';
         }).join('');
       });
       h += '<h2>Other keys in the environment</h2><div class="box">' + env.other.map(function (v) { return '<span class="tag ' + (v.set ? 'g' : '') + '">' + esc(v.name) + (v.set ? ' ' + esc(v.preview) : ' not set') + '</span>'; }).join('') + '</div>';
@@ -850,7 +851,7 @@
   }
   function credForm(cat, pre) {
     var f = [{ name: 'provider', label: 'Provider', type: 'select', options: CPROV[cat].map(function (p) { return [p, p]; }), value: pre.provider || CPROV[cat][0] }, { name: 'label', label: 'Name (so you recognise it)', value: pre.label || '' }];
-    CFIELDS[cat].forEach(function (k) { f.push({ name: 'f_' + k, label: k, value: (pre.credentials || {})[k] || '' }); });
+    CFIELDS[cat].forEach(function (k) { f.push({ name: 'f_' + k, label: (CLABEL[k] || k), value: (pre.credentials || {})[k] || '' }); });
     f.push({ name: 'priority', label: 'Priority (1 = first)', type: 'number', value: '100' });
     f.push({ name: 'primary', label: 'Make it the main one?', type: 'select', options: [['', 'No'], ['1', 'Yes']], value: '' });
     form('Add ' + cat + ' credential', 'Test it after saving. Switch providers any time with Make main.', f, 'Save', function (v) {
@@ -858,6 +859,28 @@
       ctl('/credentials', 'POST', { category: cat, provider: v.provider, label: v.label || (v.provider + ' ' + cat), credentials: cr, priority: Number(v.priority) || 100, is_primary: !!v.primary }).then(function () { toast('Saved'); closeSheet(); render(); }).catch(fail);
     });
   }
+  /* [KEYSHOW] view and copy saved keys */
+  function copyText(v) {
+    function fb() { var t = document.createElement('textarea'); t.value = v; t.style.position = 'fixed'; t.style.opacity = '0'; document.body.appendChild(t); t.select(); try { document.execCommand('copy'); toast('Copied'); } catch (e) { toast('Could not copy'); } document.body.removeChild(t); }
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(v).then(function () { toast('Copied'); }, fb); else fb();
+  }
+  function credShow(id) {
+    ctl('/credentials/' + id).then(function (r) {
+      var c = r.credential || {}, cr = c.credentials || {};
+      var keys = ['endpoint', 'region', 'bucket', 'keyId', 'applicationKey'].filter(function (k) { return cr[k] != null && cr[k] !== ''; });
+      Object.keys(cr).forEach(function (k) { if (keys.indexOf(k) < 0 && k !== 'error') keys.push(k); });
+      var h = '<h3>' + esc(c.label || 'Keys') + '</h3><div class="sub">For Gcore: Hostname = endpoint, Access Key ID = keyId, Secret access key = applicationKey, then the region and the bucket. Secret values stay hidden until you press Show.</div>';
+      if (cr.error) h += '<div class="bad">' + esc(cr.error) + '. These keys cannot be read; save them again.</div>';
+      keys.forEach(function (k, i) {
+        var secret = /key|secret|token|private/i.test(k) && k !== 'keyId';
+        h += '<div class="lab">' + esc(CLABEL[k] || k) + '</div><div style="display:flex;gap:6px;align-items:center"><input readonly id="kv' + i + '" type="' + (secret ? 'password' : 'text') + '" value="' + esc(cr[k]) + '" style="flex:1;min-width:0">' + (secret ? '<button class="btn s" data-act="kv-toggle" data-i="' + i + '">Show</button>' : '') + '<button class="btn s" data-act="kv-copy" data-i="' + i + '">Copy</button></div>';
+      });
+      h += '<div class="acts"><button class="btn p" data-act="close">Close</button></div>';
+      openSheet(h);
+    }).catch(fail);
+  }
+  function kvToggle(el) { var i = document.getElementById('kv' + el.getAttribute('data-i')); if (!i) return; var hid = i.type === 'password'; i.type = hid ? 'text' : 'password'; el.textContent = hid ? 'Hide' : 'Show'; }
+  function kvCopy(el) { var i = document.getElementById('kv' + el.getAttribute('data-i')); if (i) copyText(i.value); }
   function credEnv(cat) { hq('/env-import', 'POST', { category: cat }).then(function (r) { if (!Object.keys(r.credentials).length) return toast('Nothing set in the environment for ' + cat); credForm(cat, { provider: r.provider, label: r.provider + ' (from environment)', credentials: r.credentials }); }).catch(fail); }
 
   /* ---------------- audit ---------------- */
@@ -1216,7 +1239,10 @@
     if (act === 'c-del') return hq('/comments/' + id + '/delete', 'POST', {}).then(function () { toast('Comment deleted'); render(); }).catch(fail);
     if (act === 'csearch') { S.cq = document.getElementById('cq').value; return render(); }
     if (act === 'cred-env') return credEnv(el.getAttribute('data-c'));
-    if (act === 'cred-test') return ctl('/credentials/' + id + '/test', 'POST', {}).then(function (r) { toast((r.ok || (r.result && r.result.ok)) ? 'Works' : 'Failed: ' + ((r.result && r.result.message) || r.message || '')); render(); }).catch(fail);
+    if (act === 'cred-test') return ctl('/credentials/' + id + '/test', 'POST', {}).then(function (r) { var ok = !!(r.ok || (r.result && r.result.ok)); var msg = (r.result && r.result.message) || r.message || ''; openSheet('<h3>' + (ok ? 'Works' : 'Failed') + '</h3><div class="sub" style="white-space:pre-wrap">' + esc(msg) + '</div><div class="acts"><button class="btn p" data-act="close">OK</button></div>'); render(); }).catch(fail);
+    if (act === 'cred-show') return credShow(id);
+    if (act === 'kv-toggle') return kvToggle(el);
+    if (act === 'kv-copy') return kvCopy(el);
     if (act === 'cred-primary') return ctl('/credentials/' + id + '/set-primary', 'POST', {}).then(function () { toast('Now the main one'); render(); }).catch(fail);
     if (act === 'cred-off') return ctl('/credentials/' + id + '/deactivate', 'POST', {}).then(function () { toast('Switched off'); render(); }).catch(fail);
     if (act === 'cred-on') return ctl('/credentials/' + id + '/activate', 'POST', {}).then(function () { toast('Switched on'); render(); }).catch(fail);
