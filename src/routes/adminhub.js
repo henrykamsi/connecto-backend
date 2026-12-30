@@ -668,6 +668,7 @@ router.post("/hq/adnet", adminAuth, wrap(async (req, res) => { const r = await r
 /* [CDN] dashboard API */
 router.get("/hq/cdn", adminAuth, wrap(async (req, res) => { res.json(Object.assign({ success: true }, await require("../providers/cdn").admin.get())); }));
 router.post("/hq/cdn", adminAuth, wrap(async (req, res) => { const r = await require("../providers/cdn").admin.save(req.body || {}); if (r.error) return res.status(400).json({ success: false, error: r.error }); await audit(req, "CDN_SAVE", "cdn", "settings", r.changed); res.json(Object.assign({ success: true }, await require("../providers/cdn").admin.get())); }));
+router.post("/hq/cdn/scan", adminAuth, wrap(async (req, res) => { res.json(Object.assign({ success: true }, await require("../providers/cdn").admin.scan())); }));
 router.post("/hq/cdn/test", adminAuth, wrap(async (req, res) => { res.json(Object.assign({ success: true }, await require("../providers/cdn").admin.test())); }));
 router.post("/hq/cdn/reset", adminAuth, wrap(async (req, res) => { await require("../providers/cdn").admin.resetUsage(); await audit(req, "CDN_RESET", "cdn", "usage"); res.json({ success: true }); }));
 /* [ADS] dashboard API */
