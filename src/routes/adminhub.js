@@ -668,6 +668,9 @@ router.post("/hq/adnet", adminAuth, wrap(async (req, res) => { const r = await r
 /* [CDN] dashboard API */
 router.get("/hq/cdn", adminAuth, wrap(async (req, res) => { res.json(Object.assign({ success: true }, await require("../providers/cdn").admin.get())); }));
 router.post("/hq/cdn", adminAuth, wrap(async (req, res) => { const r = await require("../providers/cdn").admin.save(req.body || {}); if (r.error) return res.status(400).json({ success: false, error: r.error }); await audit(req, "CDN_SAVE", "cdn", "settings", r.changed); res.json(Object.assign({ success: true }, await require("../providers/cdn").admin.get())); }));
+router.post("/hq/cdn/hide", adminAuth, wrap(async (req, res) => { const r = await require("../providers/cdn").admin.hide(); await audit(req, "CDN_HIDE_BROKEN", "cdn", "videos", { hidden: r.hidden }); res.json(Object.assign({ success: true }, r)); }));
+router.post("/hq/cdn/unhide", adminAuth, wrap(async (req, res) => { const r = await require("../providers/cdn").admin.unhide(); await audit(req, "CDN_UNHIDE", "cdn", "videos", { restored: r.restored }); res.json(Object.assign({ success: true }, r)); }));
+router.post("/hq/cdn/auto", adminAuth, wrap(async (req, res) => { const r = await require("../providers/cdn").admin.setAuto(!!(req.body && req.body.on)); await audit(req, "CDN_AUTO_HIDE", "cdn", "setting", r); res.json(Object.assign({ success: true }, r)); }));
 router.post("/hq/cdn/scan", adminAuth, wrap(async (req, res) => { res.json(Object.assign({ success: true }, await require("../providers/cdn").admin.scan())); }));
 router.post("/hq/cdn/test", adminAuth, wrap(async (req, res) => { res.json(Object.assign({ success: true }, await require("../providers/cdn").admin.test())); }));
 router.post("/hq/cdn/reset", adminAuth, wrap(async (req, res) => { await require("../providers/cdn").admin.resetUsage(); await audit(req, "CDN_RESET", "cdn", "usage"); res.json({ success: true }); }));

@@ -101,12 +101,52 @@ async function cdnStatus(base, key) {
   } catch (e) { return 'ERR'; }
 }
 
+/* [HIDE] hides posts whose video file is missing from Backblaze (never deletes; can be undone) */
+let hideReady = null;
+function ensureHide() {
+  if (!hideReady) hideReady = run('CREATE TABLE IF NOT EXISTS cdn_hidden (post_id TEXT PRIMARY KEY, media_id TEXT, storage_key TEXT, hidden_at TEXT DEFAULT CURRENT_TIMESTAMP)').catch((e) => { hideReady = null; throw e; });
+  return hideReady;
+}
+async function autoOn() {
+  try { await ensure(); const r = await query("SELECT v FROM cdn_settings WHERE k='auto_hide' LIMIT 1"); return !(r.rows && r.rows[0] && String(r.rows[0].v) === '0'); } catch (_) { return true; }
+}
+async function hiddenCount() {
+  try { await ensureHide(); const r = await query('SELECT COUNT(*) AS c FROM cdn_hidden'); return Number(r.rows[0].c || 0); } catch (_) { return 0; }
+}
+const seenOk = new Set();
+async function hideMissing(opts) {
+  opts = opts || {};
+  let creds = null;
+  try { creds = await require('./b2').getB2Creds(); } catch (_) { creds = null; }
+  if (!(creds && creds.endpoint && creds.bucket && creds.keyId && creds.applicationKey)) return { checked: 0, hidden: 0, note: 'Could not read your Backblaze key.' };
+  await ensureHide();
+  const where = opts.recent ? " AND m.created_at < datetime('now','-15 minutes') AND m.created_at > datetime('now','-2 days')" : " AND (m.created_at IS NULL OR m.created_at < datetime('now','-5 minutes'))";
+  const rows = (await query("SELECT m.id AS media_id, m.post_id AS post_id, m.storage_key AS storage_key FROM media m JOIN posts p ON p.id = m.post_id WHERE m.type LIKE 'video%' AND m.deleted_at IS NULL AND p.deleted_at IS NULL" + where + ' ORDER BY m.rowid DESC LIMIT ' + (opts.limit || 200))).rows;
+  const list = rows.filter((r) => r.storage_key && !/^https?:\/\//i.test(r.storage_key) && String(r.storage_key).indexOf('chat/') !== 0 && !(opts.recent && seenOk.has(String(r.storage_key))));
+  let i = 0, hidden = 0;
+  async function worker() {
+    while (i < list.length) {
+      const r = list[i++];
+      const s = await b2Status(creds, String(r.storage_key));
+      if (s === 404) {
+        await run('UPDATE posts SET deleted_at=CURRENT_TIMESTAMP WHERE id=$1 AND deleted_at IS NULL', [r.post_id]);
+        await run('INSERT INTO cdn_hidden (post_id, media_id, storage_key) VALUES ($1,$2,$3) ON CONFLICT(post_id) DO NOTHING', [r.post_id, r.media_id, r.storage_key]);
+        hidden++;
+      } else if (s === 200 || s === 206) seenOk.add(String(r.storage_key));
+    }
+  }
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  return { checked: list.length, hidden };
+}
+const hideTimer = setInterval(async () => { try { if (await autoOn()) await hideMissing({ recent: true, limit: 50 }); } catch (_) { } }, 600000);
+if (hideTimer.unref) hideTimer.unref();
+
 const admin = {
   async get() {
     const S = await settings();
     await load();
     const used = estGb(mem.links, num(S.cdn_avg_mb, 8));
-    return { settings: S, usage: { month: mem.month, links: mem.links, est_gb: Math.round(used * 10) / 10, limit_gb: num(S.cdn_limit_gb, 900), over: used >= num(S.cdn_limit_gb, 900) } };
+    return { auto_hide: await autoOn(), settings: S, usage: { month: mem.month, links: mem.links, est_gb: Math.round(used * 10) / 10, limit_gb: num(S.cdn_limit_gb, 900), over: used >= num(S.cdn_limit_gb, 900) } };
   },
   async save(b) {
     await ensure();
@@ -124,6 +164,16 @@ const admin = {
     return { changed: out };
   },
   async resetUsage() { await load(); mem.links = 0; await flush(); await run('INSERT INTO cdn_usage (month, links) VALUES ($1,0) ON CONFLICT(month) DO UPDATE SET links=0', [mem.month]); mem.saved = 0; return {}; },
+  /* [HIDE] manual hide, undo, and the automatic switch */
+  async hide() { const r = await hideMissing({ limit: 200 }); return { ok: true, checked: r.checked, hidden: r.hidden, note: r.note || '', hidden_total: await hiddenCount() }; },
+  async unhide() {
+    await ensureHide();
+    const rows = (await query('SELECT post_id FROM cdn_hidden')).rows;
+    for (const r of rows) await run('UPDATE posts SET deleted_at=NULL WHERE id=$1', [r.post_id]);
+    await run('DELETE FROM cdn_hidden');
+    return { ok: true, restored: rows.length };
+  },
+  async setAuto(on) { await ensure(); await run('INSERT INTO cdn_settings (k, v) VALUES ($1,$2) ON CONFLICT(k) DO UPDATE SET v=excluded.v', ['auto_hide', on ? '1' : '0']); return { auto_hide: !!on }; },
   /* [SCAN] looks at the newest videos: does the CDN have them, and does Backblaze have them? */
   async scan() {
     const S = await settings();
@@ -148,7 +198,7 @@ const admin = {
     if (s.cdn_other) msg.push(s.cdn_other + ' video(s) got another CDN error. Press Test the CDN.');
     if (!msg.length) msg.push('All checked videos are fine.');
     const bad = out.filter((o) => !(good(o.c) && (good(o.b) || o.b === '-'))).slice(0, 15).map((o) => ({ key: o.k.length > 46 ? '...' + o.k.slice(-43) : o.k, cdn: o.c, b2: o.b }));
-    return { ok: true, summary: s, messages: msg, bad };
+    return { ok: true, summary: s, messages: msg, bad, hidden: await hiddenCount() };
   },
   /* asks the CDN for the first bytes of the newest video, so you can see if it works */
   async test() {

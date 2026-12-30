@@ -1,6 +1,7 @@
 /* cdnhub.js -- serves the CDN dashboard page  [CDN] */
 const express = require('express');
 const router = express.Router();
+try { require('../providers/cdn'); } catch (_) { } /* [HIDE-START] starts the automatic check */
 router.get('/app/cdn-ui.js', (req, res) => {
   try {
     res.set('Content-Type', 'application/javascript; charset=utf-8');
