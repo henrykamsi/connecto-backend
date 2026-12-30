@@ -406,6 +406,18 @@ const BASE_WHERE =
   "AND p.author_id NOT IN (SELECT blocker_id FROM blocks WHERE blocked_id=$1) " +
   "AND p.id NOT IN (SELECT post_id FROM post_hides WHERE user_id=$1)";
 
+/* [LIKES] tells the app which posts this person already liked, so a like survives closing the app */
+async function addViewerFlags(uid, posts) {
+  try {
+    if (!posts || !posts.length) return posts;
+    const ids = posts.map((p) => p.id).filter(Boolean);
+    if (!ids.length) return posts;
+    const got = await safeRows("SELECT post_id FROM reactions WHERE user_id=$1 AND post_id IN (" + ph(ids.length, 2) + ")", [uid].concat(ids));
+    const set = new Set(got.map((r) => r.post_id));
+    posts.forEach((p) => { p.viewer_has_reacted = set.has(p.id); });
+  } catch (e) { console.error("[LIKES-FLAG]", e.message); }
+  return posts;
+}
 async function signMedia(rows) {
   return Promise.all(rows.map(async (r) => {
     let url = null;
@@ -589,6 +601,7 @@ router.get("/feed/smart", auth, async (req, res) => {
     }
 
     const signed = await signMedia(ordered);
+    await addViewerFlags(uid, signed); /* [LIKES] */
     if (bz.debug) console.log("[BOOST-GATE] feed user=" + uid + " " + bz.debug);
     res.json({
       success: true,
@@ -607,6 +620,7 @@ router.get("/feed/smart", auth, async (req, res) => {
         "SELECT " + POST_COLS + " FROM posts p JOIN users u ON u.id=p.author_id LEFT JOIN post_stats s ON s.post_id=p.id WHERE " + BASE_WHERE +
         " AND COALESCE(p.audience,'everyone')='everyone' AND (p.privacy IS NULL OR p.privacy='public') ORDER BY p.created_at DESC LIMIT " + limit, [req.userId]);
       const signed = await signMedia(rows.map((r) => ({ ...r, source: "safety" })));
+      await addViewerFlags(req.userId, signed); /* [LIKES] */
       res.json({ success: true, posts: signed, engine: "connecto-feed-v2-safety", emphasis: "safety", pagination: { limit, offset: 0, returned: signed.length } });
     } catch (e2) {
       res.status(500).json({ success: false, error: "FEED_FAILED" });

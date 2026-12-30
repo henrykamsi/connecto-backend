@@ -33,6 +33,17 @@ const COLS =
 const VIDEO = "EXISTS (SELECT 1 FROM media m WHERE m.post_id=p.id AND m.type='video' AND m.deleted_at IS NULL)";
 const LIVE = "p.deleted_at IS NULL AND (p.status IS NULL OR p.status='published') AND u.account_status='active'";
 
+/* [LIKES] makes sure every reel says whether this person already liked it */
+async function addViewerFlags(uid, posts) {
+  try {
+    const ids = (posts || []).map((p) => p.id).filter(Boolean);
+    if (!ids.length) return posts;
+    const got = await rows("SELECT post_id FROM reactions WHERE user_id=$1 AND post_id IN (" + ids.map((_, i) => "$" + (i + 2)).join(",") + ")", [uid].concat(ids));
+    const set = new Set(got.map((r) => r.post_id));
+    posts.forEach((p) => { p.viewer_has_reacted = set.has(p.id); });
+  } catch (e) { console.error("[LIKES-FLAG]", e.message); }
+  return posts;
+}
 router.get('/reels', auth, async (req, res) => {
   try {
     await gate.ensure();
@@ -140,6 +151,7 @@ router.get('/reels', auth, async (req, res) => {
       const { viewer_reacted_int, _src, _rel, _t, _score, _at, _stage, _state, _nf, _q, _e, _level, audience, ...rest } = row;
       return { ...rest, media_url: url, viewer_has_reacted: Number(viewer_reacted_int) === 1, source: _src || _rel || 'recycled' };
     }));
+    await addViewerFlags(uid, posts); /* [LIKES] */
     res.json({ success: true, posts, engine: 'connecto-reels-v1', pagination: { limit, offset: Number(req.query.offset || 0), returned: posts.length } });
   } catch (e) {
     console.error('[REELS-ALGO]', e.message);
