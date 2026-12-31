@@ -218,7 +218,12 @@ const admin = {
     const today = new Date().toISOString().slice(0, 10);
     const t = (await rows("SELECT COUNT(*) AS v, COALESCE(SUM(amount_ngn),0) AS e FROM ad_revenue_clicks WHERE counted=1 AND substr(created_at,1,10)=$1", [today]))[0] || {};
     const bl = await rows("SELECT b.user_id, u.username, b.reason FROM money_blocks b LEFT JOIN users u ON u.id=b.user_id WHERE b.feature='adrev' ORDER BY b.created_at DESC LIMIT 100");
-    return { views: list, today_views: Number(t.v || 0), today_paid_ngn: Number(t.e || 0), blocked: bl };
+    let attempts = [];
+    try {
+      await run('CREATE TABLE IF NOT EXISTS adrev_attempts (id TEXT PRIMARY KEY, viewer_id TEXT, creator_ref TEXT, code TEXT, detail TEXT, created_at TEXT)');
+      attempts = await rows('SELECT a.created_at, a.code, a.detail, a.creator_ref, vu.username AS visitor FROM adrev_attempts a LEFT JOIN users vu ON vu.id=a.viewer_id ORDER BY a.created_at DESC LIMIT 40');
+    } catch (_) { }
+    return { views: list, attempts: attempts, today_views: Number(t.v || 0), today_paid_ngn: Number(t.e || 0), blocked: bl };
   },
   async posts(range, date, q) {
     await ensure();

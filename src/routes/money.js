@@ -32,6 +32,8 @@ const DEFAULTS = {
   stars_fee_pct: '30',         // percent the platform keeps
   stars_hold_days: '0',        // 0 = straight to available balance
   withdraw_threshold: '7500',
+  adrev_keep_days: '7',        // ad analytics older than this are wiped
+  adrev_auto_clear: '1',       // 1 = wipe old ad analytics automatically
   unavailable_message: 'Currently not available.'
 };
 
@@ -46,6 +48,7 @@ function ensure() {
       await run('CREATE TABLE IF NOT EXISTS money_blocks (user_id TEXT NOT NULL, feature TEXT NOT NULL, reason TEXT, created_at TEXT, PRIMARY KEY (user_id, feature))');
       try { await run('ALTER TABLE wallets ADD COLUMN pending_ngn INTEGER NOT NULL DEFAULT 0'); } catch (_) { }
       try { await run('ALTER TABLE ad_revenue_clicks ADD COLUMN amount_ngn INTEGER NOT NULL DEFAULT 0'); } catch (_) { }
+      await run('CREATE TABLE IF NOT EXISTS adrev_attempts (id TEXT PRIMARY KEY, viewer_id TEXT, creator_ref TEXT, code TEXT, detail TEXT, created_at TEXT)');
       /* [ADREV-FIX] one time: ad money goes straight to the available wallet, and money already waiting is released */
       try {
         const m = await query("SELECT v FROM money_settings WHERE k='_adrev_hold_fix' LIMIT 1");
@@ -298,21 +301,56 @@ router.get('/stars/analytics', auth, async (req, res) => {
 });
 
 /* ------------------------------ Ad Revenue ------------------------------ */
+/* [ADREV-V2] every try is written down, so the dashboard shows why a view was refused */
+async function adAttempt(me, ref, code, detail) {
+  try { await run('INSERT INTO adrev_attempts (id, viewer_id, creator_ref, code, detail, created_at) VALUES ($1,$2,$3,$4,$5,$6)', [uuidv4(), String(me || ''), String(ref || '').slice(0, 80), code, String(detail || '').slice(0, 160), new Date().toISOString()]); } catch (_) { }
+}
+
+/* wipes old ad analytics so the database stays small; force = everything */
+async function pruneAdData(force) {
+  await ensure();
+  const S = await settings();
+  const days = Math.max(Math.floor(num(S.adrev_keep_days, 7)), 1);
+  const cond = force ? '1=1' : "datetime(created_at) < datetime('now','-" + days + " days')";
+  let n = 0;
+  const del = async (sql) => { try { const r = await run(sql); n += Number((r && r.rowsAffected) || 0); } catch (e) { console.error('[ADREV prune]', e.message); } };
+  await del('DELETE FROM ad_revenue_clicks WHERE ' + cond);
+  await del('DELETE FROM adrev_attempts WHERE ' + cond);
+  await del("DELETE FROM wallet_transactions WHERE type IN ('ad_revenue','ad_revenue_pending','ad_revenue_released') AND " + cond);
+  await del("DELETE FROM wallet_pending WHERE released=1 AND type='ad_revenue' AND " + cond);
+  await del("DELETE FROM money_credits WHERE ref LIKE 'adrev-%' AND " + cond);
+  return n;
+}
+function autoPrune() { settings().then((S) => { if (S.adrev_auto_clear === '1') return pruneAdData(false); }).catch(() => { }); }
+setInterval(autoPrune, 60 * 60 * 1000).unref();
+setTimeout(autoPrune, 90 * 1000).unref();
+
 const viewLock = new Set();
 router.post('/ad-revenue/log-view', auth, async (req, res) => {
   const me = req.user.id;
+  let ref = '';
+  const refuse = async (status, code, extra) => {
+    await adAttempt(me, ref, code, extra && (extra.message || extra.error));
+    return res.status(status).json(Object.assign({ success: false, error: code }, extra || {}));
+  };
   try {
     await ensure();
+    cache = { at: 0, v: null }; /* the dashboard settings are read fresh on every view */
     const S = await settings();
-    if (S.adrev_on !== '1') return res.status(403).json({ success: false, error: 'UNAVAILABLE', message: S.unavailable_message });
-    const creatorId = String((req.body && req.body.creator_id) || '').trim();
-    if (!creatorId) return res.status(400).json({ success: false, error: 'CREATOR_ID_REQUIRED' });
-    if (creatorId === me) return res.status(400).json({ success: false, error: 'CANNOT_SUPPORT_SELF' });
-    if (await isBlocked(creatorId, 'adrev')) return res.status(403).json({ success: false, error: 'UNAVAILABLE', message: S.unavailable_message });
+    const b = req.body || {};
+    ref = String(b.creator_id || b.creatorId || b.creator || b.username || '').trim().replace(/^@/, '');
+    if (!ref) return refuse(400, 'CREATOR_ID_REQUIRED');
+    const cu = (await query('SELECT id FROM users WHERE id=$1 OR lower(username)=lower($1) LIMIT 1', [ref])).rows[0];
+    if (!cu) return refuse(404, 'CREATOR_NOT_FOUND');
+    const creatorId = cu.id;
+    if (S.adrev_on !== '1') return refuse(403, 'UNAVAILABLE', { message: S.unavailable_message });
+    if (creatorId === me) return refuse(400, 'CANNOT_SUPPORT_SELF', { message: 'You cannot earn from your own profile.' });
+    if (await isBlocked(creatorId, 'adrev')) return refuse(403, 'UNAVAILABLE', { message: S.unavailable_message });
     const cfg = await query('SELECT enabled FROM ad_revenue_config WHERE user_id=$1 LIMIT 1', [creatorId]);
-    if (!cfg.rows.length || Number(cfg.rows[0].enabled) !== 1) return res.status(403).json({ success: false, error: 'UNAVAILABLE', message: S.unavailable_message });
+    const en = cfg.rows.length ? cfg.rows[0].enabled : 0;
+    if (!(Number(en) === 1 || en === true || en === 'true')) return refuse(403, 'CREATOR_NOT_ENABLED', { message: S.unavailable_message });
 
-    if (viewLock.has(me)) return res.status(429).json({ success: false, error: 'RATE_LIMITED', retryAfterSeconds: 3 });
+    if (viewLock.has(me)) return refuse(429, 'RATE_LIMITED', { retryAfterSeconds: 3 });
     viewLock.add(me);
     try {
       const gap = Math.max(num(S.adrev_view_gap_sec, 15), 0);
@@ -320,22 +358,28 @@ router.post('/ad-revenue/log-view', auth, async (req, res) => {
       if (last) {
         const t = Date.parse(String(last.created_at).replace(' ', 'T') + (/[zZ]|[+-]\d\d:?\d\d$/.test(String(last.created_at)) ? '' : 'Z'));
         const wait = Math.ceil(gap - (Date.now() - t) / 1000);
-        if (isFinite(wait) && wait > 0) return res.status(429).json({ success: false, error: 'RATE_LIMITED', retryAfterSeconds: wait });
+        if (isFinite(wait) && wait > 0) return refuse(429, 'RATE_LIMITED', { retryAfterSeconds: wait, message: 'Please wait ' + wait + ' seconds before the next ad.' });
       }
       const today = new Date().toISOString().slice(0, 10);
       const cap = num(S.adrev_daily_cap, 30);
       const n = Number((await query("SELECT COUNT(*) AS c FROM ad_revenue_clicks WHERE visitor_id=$1 AND creator_id=$2 AND substr(created_at,1,10)=$3", [me, creatorId, today])).rows[0].c || 0);
-      if (n >= cap) return res.status(429).json({ success: false, error: 'DAILY_LIMIT', message: 'You have reached today\'s limit for this creator.' });
+      if (n >= cap) return refuse(429, 'DAILY_LIMIT', { message: 'You have reached today\'s limit for this creator.' });
 
       const pct = Math.min(Math.max(num(S.adrev_user_pct, 90), 0), 100);
       const counted = Math.random() * 100 < pct;
       const pay = counted ? Math.max(Math.floor(num(S.adrev_pay_ngn, 2)), 0) : 0;
+      const hold = Math.max(num(S.adrev_hold_days, 0), 0);
       const id = uuidv4();
       await run('INSERT INTO ad_revenue_clicks (id, creator_id, visitor_id, counted, amount_ngn) VALUES ($1,$2,$3,$4,$5)', [id, creatorId, me, counted ? 1 : 0, pay]);
-      if (counted && pay > 0) await credit(creatorId, pay, 'ad_revenue', 'adrev-' + id, 'Rewarded ad view', num(S.adrev_hold_days, 7), S);
-      return res.json({ success: true, counted: !!counted, amount_ngn: pay, cooldown_seconds: gap, counted: !!counted, amount_ngn: counted ? pay : 0, hold_days: num(S.adrev_hold_days, 7), message: counted ? (pay > 0 ? 'The creator earned N' + pay + (num(S.adrev_hold_days, 7) > 0 ? ' (available after ' + num(S.adrev_hold_days, 7) + ' days).' : '.') : 'Thanks for watching.') : 'Thanks for watching.' }); /* [ADREV-FIX] */ /* [PAYOUTS] */
+      let credited = false;
+      if (counted && pay > 0) credited = await credit(creatorId, pay, 'ad_revenue', 'adrev-' + id, 'Rewarded ad view', hold, S);
+      await adAttempt(me, ref, counted ? (credited ? 'PAID' : 'COUNTED_NO_PAY') : 'NOT_COUNTED', counted ? 'N' + pay : 'outside the counted share');
+      return res.json({
+        success: true, counted: !!counted, amount_ngn: counted ? pay : 0, credited: !!credited, hold_days: hold, cooldown_seconds: gap,
+        message: counted ? (pay > 0 ? 'The creator earned N' + pay + (hold > 0 ? ' (available after ' + hold + ' days).' : '.') : 'Thanks for watching.') : 'Thanks for watching.'
+      });
     } finally { viewLock.delete(me); }
-  } catch (e) { viewLock.delete(me); res.status(500).json({ success: false, error: e.message }); }
+  } catch (e) { viewLock.delete(me); await adAttempt(me, ref, 'SERVER_ERROR', e.message); res.status(500).json({ success: false, error: e.message }); }
 });
 
 router.get('/ad-revenue/stats', auth, async (req, res) => {
@@ -440,7 +484,7 @@ const admin = {
         v = list.join(',');
       } else if (k === 'unavailable_message') {
         v = v.slice(0, 120) || DEFAULTS.unavailable_message;
-      } else if (k === 'adrev_on' || k === 'stars_on') {
+      } else if (k === 'adrev_on' || k === 'stars_on' || k === 'adrev_auto_clear') {
         v = (v === '1' || v === 'true') ? '1' : '0';
       } else {
         const n = Number(v);
@@ -557,6 +601,7 @@ const admin = {
     try { const r = await require('../providers/squad').lookupAccount(bankCode, acc); return { ok: true, account_name: r.account_name || '' }; }
     catch (e) { return { error: String(e.message).slice(0, 500) }; }
   },
+  async adClear() { return pruneAdData(true); },
   async block(userId, feature, on, reason) {
     await ensure();
     if (['stars', 'adrev'].indexOf(feature) < 0) return { error: 'Pick Stars or Ad Revenue.' };

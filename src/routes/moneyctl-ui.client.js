@@ -94,18 +94,22 @@
       fld('adrev_hold_days', 'Days the money stays pending before it becomes available', '0 means the creator can see it as available straight away.') +
       fld('adrev_view_gap_sec', 'Seconds a viewer must wait before the next ad') +
       fld('adrev_daily_cap', 'Most ads one viewer can watch for one creator in a day') +
+      '<label style="display:block;margin:10px 0"><input type="checkbox" id="ad-adrev_auto_clear"' + (S.adrev_auto_clear === '1' ? ' checked' : '') + '> <b>Clear old ad analytics automatically</b></label>' +
+      fld('adrev_keep_days', 'Days to keep ad analytics', 'Ad views older than this are deleted by themselves (7 = a week). The creator numbers in the app only look back this far. Wallet money is never touched.') +
       fld('unavailable_message', 'Message shown when it is off') +
-      '<div class="acts"><button class="btn p" data-mc="adsave">Save</button></div></div>';
+      '<div class="acts"><button class="btn p" data-mc="adsave">Save</button> <button class="btn d" data-mc="adclear">Clear now</button></div></div>';
     h += '<div class="box" style="margin-bottom:12px"><b>Switch one creator</b><div class="sub">Turn ad revenue off or on for one person only.</div>' +
       '<div class="acts"><button class="btn d" data-mc="creatoroff">Turn off for a creator</button></div>' +
       (L.blocked.length ? L.blocked.map(function (x) { return '<div class="sub">@' + esc(x.username) + ' is OFF' + (x.reason ? ' (' + esc(x.reason) + ')' : '') + ' <button class="btn s" data-mc="creatoron" data-u="' + esc(x.username) + '">Turn back on</button></div>'; }).join('') : '<div class="sub">No creator is switched off.</div>') + '</div>';
+    h += '<div class="box" style="margin-bottom:12px"><b>Every try, and what happened</b><div class="sub">If a view does not pay, the reason is here.</div>' +
+      ((L.attempts && L.attempts.length) ? L.attempts.map(function (x) { return '<div style="padding:6px 0;border-top:1px solid #eee"><span class="sub">' + when(x.created_at) + '</span> | @' + esc(x.visitor || '?') + ' for ' + esc(x.creator_ref || '?') + ' | ' + (x.code === 'PAID' ? tag('g', 'PAID ' + esc(x.detail || '')) : tag('y', esc(x.code))) + (x.code === 'PAID' ? '' : ' <span class="sub">' + esc(x.detail || '') + '</span>') + '</div>'; }).join('') : '<div class="mut">No tries yet.</div>') + '</div>';
     h += '<div class="box"><b>Recent ad views</b><div class="sub">Today: ' + L.today_views + ' counted views, ' + naira(L.today_paid_ngn) + ' paid to creators.</div>' +
       (L.views.length ? L.views.map(function (x) { return '<div style="padding:6px 0;border-top:1px solid #eee"><span class="sub">' + when(x.created_at) + '</span> | @' + esc(x.visitor) + ' watched for @' + esc(x.creator) + ' | ' + (Number(x.counted) ? tag('g', 'PAID ' + naira(x.amount_ngn)) : tag('y', 'NOT COUNTED')) + '</div>'; }).join('') : '<div class="mut">No views yet.</div>') + '</div>';
     body().innerHTML = h;
   }
   function adv(k) { var e = document.getElementById('ad-' + k); return e ? (e.type === 'checkbox' ? (e.checked ? '1' : '0') : e.value) : ''; }
   function adSave() {
-    var b = {}; ['adrev_on', 'adrev_pay_ngn', 'adrev_user_pct', 'adrev_hold_days', 'adrev_view_gap_sec', 'adrev_daily_cap', 'unavailable_message'].forEach(function (k) { b[k] = adv(k); });
+    var b = {}; ['adrev_on', 'adrev_pay_ngn', 'adrev_user_pct', 'adrev_hold_days', 'adrev_view_gap_sec', 'adrev_daily_cap', 'adrev_auto_clear', 'adrev_keep_days', 'unavailable_message'].forEach(function (k) { b[k] = adv(k); });
     C.hq('/money/settings', 'POST', b).then(function () { C.toast('Saved. The app follows it straight away.'); loadAds(); }).catch(C.fail);
   }
 
@@ -152,6 +156,7 @@
         else if (a === 'detail') { W.open[id] = !W.open[id]; if (W.open[id]) loadDetail(id); else paintUsers(); }
         else if (a === 'release') C.hq('/mc/hold/release', 'POST', { id: id }).then(function () { C.toast('Now payable.'); W.users = null; loadUsers(); Object.keys(W.open).forEach(function (k) { if (W.open[k]) loadDetail(k); }); }).catch(C.fail);
         else if (a === 'adsave') adSave();
+        else if (a === 'adclear') C.confirmBox('Clear ad analytics now?', 'This deletes the ad view history and the ad money history list for every creator. Wallet balances stay exactly as they are.', 'Clear now', function () { C.hq('/mc/adclear', 'POST', {}).then(function () { C.toast('Cleared.'); C.closeSheet(); loadAds(); }).catch(C.fail); });
         else if (a === 'creatoroff') C.form('Turn off ad revenue for one creator', 'Type their username. Nobody can earn from ads on their profile until you turn it back on.', [{ name: 'username', label: 'Username', type: 'text' }, { name: 'reason', label: 'Note (optional)', type: 'text' }], 'Turn off', function (f) { C.hq('/money/block', 'POST', { username: f.username, feature: 'adrev', on: true, reason: f.reason }).then(function () { C.toast('Off for that creator.'); C.closeSheet(); loadAds(); }).catch(C.fail); }, true);
         else if (a === 'creatoron') C.hq('/money/block', 'POST', { username: t.getAttribute('data-u'), feature: 'adrev', on: false }).then(function () { C.toast('Back on.'); loadAds(); }).catch(C.fail);
         else if (a === 'bnload') bnLoad();
