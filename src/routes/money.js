@@ -25,7 +25,7 @@ const DEFAULTS = {
   stars_on: '1',
   adrev_pay_ngn: '2',          // naira a creator earns for one counted ad view
   adrev_user_pct: '90',        // of all views, this percent are counted for the creator
-  adrev_hold_days: '7',        // days the money stays pending
+  adrev_hold_days: '0',        // days the money stays pending
   adrev_view_gap_sec: '15',    // one visitor can watch again only after this many seconds
   adrev_daily_cap: '30',       // views one visitor can give one creator per day
   stars_packages: '500,850,1500,2400',
@@ -46,6 +46,15 @@ function ensure() {
       await run('CREATE TABLE IF NOT EXISTS money_blocks (user_id TEXT NOT NULL, feature TEXT NOT NULL, reason TEXT, created_at TEXT, PRIMARY KEY (user_id, feature))');
       try { await run('ALTER TABLE wallets ADD COLUMN pending_ngn INTEGER NOT NULL DEFAULT 0'); } catch (_) { }
       try { await run('ALTER TABLE ad_revenue_clicks ADD COLUMN amount_ngn INTEGER NOT NULL DEFAULT 0'); } catch (_) { }
+      /* [ADREV-FIX] one time: ad money goes straight to the available wallet, and money already waiting is released */
+      try {
+        const m = await query("SELECT v FROM money_settings WHERE k='_adrev_hold_fix' LIMIT 1");
+        if (!m.rows.length) {
+          await run("UPDATE money_settings SET v='0' WHERE k='adrev_hold_days'");
+          await run("UPDATE wallet_pending SET matures_at=$1 WHERE released=0 AND type='ad_revenue'", [new Date(Date.now() - 1000).toISOString()]);
+          await run("INSERT INTO money_settings (k, v) VALUES ('_adrev_hold_fix','1')");
+        }
+      } catch (_) { }
     })().catch((e) => { ready = null; throw e; });
   }
   return ready;
@@ -324,7 +333,7 @@ router.post('/ad-revenue/log-view', auth, async (req, res) => {
       const id = uuidv4();
       await run('INSERT INTO ad_revenue_clicks (id, creator_id, visitor_id, counted, amount_ngn) VALUES ($1,$2,$3,$4,$5)', [id, creatorId, me, counted ? 1 : 0, pay]);
       if (counted && pay > 0) await credit(creatorId, pay, 'ad_revenue', 'adrev-' + id, 'Rewarded ad view', num(S.adrev_hold_days, 7), S);
-      return res.json({ success: true, cooldown_seconds: gap, counted: !!counted, amount_ngn: counted ? pay : 0, hold_days: num(S.adrev_hold_days, 7), message: counted ? (pay > 0 ? 'The creator earned N' + pay + (num(S.adrev_hold_days, 7) > 0 ? ' (available after ' + num(S.adrev_hold_days, 7) + ' days).' : '.') : 'Thanks for watching.') : 'Thanks for watching.' }); /* [PAYOUTS] */
+      return res.json({ success: true, counted: !!counted, amount_ngn: pay, cooldown_seconds: gap, counted: !!counted, amount_ngn: counted ? pay : 0, hold_days: num(S.adrev_hold_days, 7), message: counted ? (pay > 0 ? 'The creator earned N' + pay + (num(S.adrev_hold_days, 7) > 0 ? ' (available after ' + num(S.adrev_hold_days, 7) + ' days).' : '.') : 'Thanks for watching.') : 'Thanks for watching.' }); /* [ADREV-FIX] */ /* [PAYOUTS] */
     } finally { viewLock.delete(me); }
   } catch (e) { viewLock.delete(me); res.status(500).json({ success: false, error: e.message }); }
 });
@@ -336,6 +345,7 @@ router.get('/ad-revenue/stats', auth, async (req, res) => {
     const since = new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10);
     const today = new Date().toISOString().slice(0, 10);
     const all = (await query('SELECT COUNT(*) AS v, COALESCE(SUM(amount_ngn),0) AS e FROM ad_revenue_clicks WHERE creator_id=$1 AND counted=1', [uid])).rows[0];
+    const allv = (await query('SELECT COUNT(*) AS c FROM ad_revenue_clicks WHERE creator_id=$1', [uid])).rows[0];
     const days = (await query('SELECT substr(created_at,1,10) AS d, COUNT(*) AS v, COALESCE(SUM(amount_ngn),0) AS e FROM ad_revenue_clicks WHERE creator_id=$1 AND counted=1 AND substr(created_at,1,10) >= $2 GROUP BY substr(created_at,1,10) ORDER BY d', [uid, since])).rows;
     const map = {}; days.forEach((x) => { map[x.d] = x; });
     const series = [];
@@ -347,7 +357,7 @@ router.get('/ad-revenue/stats', auth, async (req, res) => {
     const S = await settings();
     const w = await ensureWallet(uid, S);
     res.json({
-      success: true, total_views: Number(all.v || 0), total_earned_ngn: Number(all.e || 0),
+      success: true, total_all_views: Number(allv.c || 0), pay_per_view_ngn: num((await settings()).adrev_pay_ngn, 2), total_views: Number(all.v || 0), total_earned_ngn: Number(all.e || 0),
       today_views: Number(t ? t.v : 0), today_earned_ngn: Number(t ? t.e : 0),
       last30_earned_ngn: series.reduce((a, x) => a + x.earned_ngn, 0), last30_views: series.reduce((a, x) => a + x.views, 0),
       days: series, wallet: walletView(w, S), paid_note: 'Earnings are paid in the first week of each month.'
