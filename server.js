@@ -355,6 +355,8 @@ try { app.use("/api/v1", require("./src/routes/ads").router); } catch (e) { cons
 try { app.use("/api/v1", require("./src/routes/signupcfg").router); } catch (e) { console.error("[SIGNUP-CFG] mount failed:", e.message); }
 /* [RECOVERY-ROUTES] find account, recovery without email, sign-up wizard, birthdays */
 app.use("/api/v1", require("./src/routes/recovery").router);
+/* [QUICKLOGIN] fingerprint login */
+try { app.use("/api/v1", require("./src/routes/quicklogin").router); } catch (e) { console.error("[QUICKLOGIN] mount failed:", e.message); }
 /* [CREATOR-ROUTES] challenges, BX, creator application, monetization rules */
 app.use("/api/v1", require("./src/routes/creator").router);
 /* [TWOFA] two-factor authentication: gate sits BEFORE the login routes */
