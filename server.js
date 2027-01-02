@@ -324,6 +324,8 @@ app.use((req, res, next) => {
 
 app.use(express.json({ limit: "10mb" }));
 /* [INSIGHTS] tracks every action for the analytics dashboard */
+/* [GLOWSHOP] glow shop: tags every answer with the glow, payment webhook for glow orders */
+try { app.use("/api/v1", require("./src/routes/glowshop").router); } catch (e) { console.error("[GLOWSHOP] mount failed:", e.message); }
 app.use(require("./src/routes/insights").tracker);
 /* [HQ-GUARD] makes blocks, suspensions, restrictions, maintenance and forced logout real */
 app.use(require("./src/routes/adminhub").guard);
